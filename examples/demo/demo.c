@@ -180,24 +180,19 @@ static void tick(lv_timer_t *t)
     fflush(stdout);
 }
 
+static int page;
+
 static void turned(lv_event_t *e)
 {
-    lv_obj_t *now = e ? lv_tileview_get_tile_active(tiles) : tile[0];
+    if (e)   /* LVGL says which tile is active only after the first turn */
+        for (int i = 0; i < PAGES; i++) if (tile[i] == lv_tileview_get_tile_active(tiles)) page = i;
     for (int i = 0; i < PAGES; i++) {
-        lv_obj_set_width(dot[i], tile[i] == now ? part(50) : part(18));
-        lv_obj_set_style_bg_color(dot[i], tile[i] == now ? INK : SOFT, 0);
+        lv_obj_set_width(dot[i], i == page ? part(50) : part(18));
+        lv_obj_set_style_bg_color(dot[i], i == page ? INK : SOFT, 0);
     }
 }
 
-void demo_page(int by)
-{
-    for (int i = 0; i < PAGES; i++)
-        if (tile[i] == lv_tileview_get_tile_active(tiles)) {
-            const int to = (i + by + PAGES) % PAGES;
-            lv_tileview_set_tile_by_index(tiles, (uint32_t)to, 0, LV_ANIM_ON);
-            return;
-        }
-}
+void demo_page(int by) { lv_tileview_set_tile_by_index(tiles, (uint32_t)((page + by + PAGES) % PAGES), 0, LV_ANIM_ON); }
 
 void demo_start(void)
 {

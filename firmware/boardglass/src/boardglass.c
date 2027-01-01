@@ -9,7 +9,8 @@
 #define MARK "@bg "
 #define FRAMES 64              /* kept between two reports */
 #define REPORT_US 500000
-#define BURST_US 250000        /* longer between two frames: nothing was moving, so it isn't a slow frame */
+#define REST_US 60000          /* the loop ran on for this long and drew nothing: the screen rested, so the next frame isn't late */
+#define STALL_US 20000         /* longer between two polls: something held the loop up, and that isn't rest */
 #define ALONE_US 8000000       /* nobody has said anything: stop copying and reporting */
 #define CHUNK 768
 #define SLICE_US 3000          /* of a picture, between two frames */
@@ -196,7 +197,7 @@ static void screen(const char *id, const char *args, bool all_now)
 /* ---------- speed ---------- */
 
 static struct { uint16_t gap, work; } frames[FRAMES];   /* in units of 10 microseconds */
-static uint32_t n_frames, lost, began, last_frame, reported;
+static uint32_t n_frames, lost, began, last_frame, ended, polled, reported;
 static bool reporting, moving;
 
 void boardglass_frame_begin(void) { if (started) began = cfg.micros(); }
@@ -210,11 +211,12 @@ void boardglass_frame_end(bool drawn)
         const uint32_t gap = moving ? (began - last_frame) : 0, work = (now - began) / 10;
         if (n_frames == FRAMES) lost++;
         else {
-            frames[n_frames].gap = gap > BURST_US ? 0 : (uint16_t)(gap / 10);   /* 0: the first after a rest */
+            frames[n_frames].gap = (uint16_t)(gap / 10 > 0xFFFF ? 0xFFFF : gap / 10);   /* 0: the first after a rest */
             frames[n_frames++].work = (uint16_t)(work > 0xFFFF ? 0xFFFF : work);
         }
     }
     last_frame = began;
+    ended = polled = now;
     moving = true;
 }
 
@@ -360,6 +362,9 @@ void boardglass_poll(void)
     const uint32_t now = cfg.micros();   /* after the commands, which note when they came */
     if (sending.on) send_screen(false);
     finger_done(now);
+    if (now - polled > STALL_US) ended = now;   /* count the rest from here */
+    else if (now - ended > REST_US) moving = false;
+    polled = now;
     report(now);
     if ((copy || reporting) && now - heard > ALONE_US) { watch(false); reporting = false; }
 }

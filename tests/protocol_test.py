@@ -3,7 +3,7 @@
 
     python3 tests/protocol_test.py path/to/boardglass-demo [folder for pictures]
 """
-import base64, json, os, queue, struct, subprocess, sys, threading, time, zlib
+import base64, json, os, queue, signal, struct, subprocess, sys, threading, time, zlib
 
 
 class Device:
@@ -102,10 +102,17 @@ def main():
         said = [d.lines.get(timeout=1) for _ in range(2)]
         assert said == ["901 err the finger is down already", "900 ok"], said
 
+        assert d.ask("action Next page")[0]; time.sleep(0.7)   # music, where something always moves
+        assert "Night Drive" in d.texts(), d.texts()
         frames = [f for s in d.stats for f in s["frames"]]
         gaps = sorted(f[0] / 100 for f in frames if f[0])
         assert len(gaps) > 60, len(gaps)
+        assert gaps[-1] < 60, f"a rest was taken for a slow frame: {gaps[-3:]}"
         print(f"{w}x{h}: ok, {len(frames)} frames, usually {gaps[len(gaps) // 2]:.1f} ms apart, {1000 / (sum(gaps) / len(gaps)):.0f} fps, picture {head['bytes'] // 1024} KB")
+        d.ask("stats on"); d.stats.clear(); time.sleep(0.2)
+        os.kill(d.process.pid, signal.SIGSTOP); time.sleep(0.15); os.kill(d.process.pid, signal.SIGCONT); time.sleep(1)
+        slowest = max(f[0] for s in d.stats for f in s["frames"]) / 100
+        assert slowest > 140, f"a stall of 150 ms went unseen: {slowest}"
         assert d.stop() == 0
 
 

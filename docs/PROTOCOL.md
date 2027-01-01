@@ -39,5 +39,5 @@ bit set (0x8000 + *n*) is followed by *n* pixels. Pixels are RGB565, row by row 
 ## Stats
 
 `{"span":500,"lost":0,"heap":181000,"heapLeast":150000,"frames":[[1670,420],[0,380]]}`. Each frame is the time since the one before it began and
-the time it took to draw, in units of 10 microseconds. The first is 0 after a rest of a quarter of a second or more: nothing was
-moving, so the frame wasn't slow. `span` is in milliseconds, `lost` counts frames that didn't fit into the report.
+the time it took to draw, in units of 10 microseconds. The first is 0 after a rest, when the
+device's loop ran on but had nothing to draw: nothing was moving, so the frame wasn't slow. A loop that was held up is not a rest. `span` is in milliseconds, `lost` counts frames that didn't fit into the report.
