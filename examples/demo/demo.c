@@ -126,7 +126,7 @@ static void play_tap(lv_event_t *e) { LV_UNUSED(e); demo_music(); }
 static void music_page(lv_obj_t *on)
 {
     song_arc = ring(on, VIOLET, 214000);
-    label(on, "Night Drive", middle(), INK, -part(250));
+    label(on, "Night Drive", middle(), INK, -part(272));
     label(on, "The Breadboards", small(), SOFT, -part(165));
     for (int i = 0; i < BARS; i++) {
         bar[i] = blank(on, part(26), part(40), VIOLET, LV_RADIUS_CIRCLE);
