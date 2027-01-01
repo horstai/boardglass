@@ -23,7 +23,7 @@
 
 typedef struct { float x, y, z; } v3;
 /* A corner on the screen, in whole numbers: x and y in 64ths of a pixel, u and v in 256ths, and near, which is 1 / distance,
- * because that is straight across a triangle. Small, and quicker than floats: the chip turns those into pixels slowly. */
+ * because that is straight across a flat tile. Small, and quicker than floats: the chip turns those into pixels slowly. */
 typedef struct { int16_t x, y; uint16_t near; int16_t u, v; } vertex;
 typedef struct { int16_t x, y; uint16_t near, color; } spark;
 

@@ -11,6 +11,9 @@ Your coding agent can write firmware. It can't see the screen. So you flash, loo
 Boardglass closes that loop: the agent builds, flashes, takes a screenshot, taps through the change, measures the frame rate, reads the log, and
 fixes what it finds before it comes back to you.
 
+It works for hard things, too. [The knot](examples/knot) is live 3D on an ESP32 without a graphics chip. An agent brought it from 17 frames a second to 60
+on a real board, by measuring it here after every change.
+
 - **Every board on USB, by itself.** Plug in two, see two. The log works with any firmware.
 - **The real screen, live.** Mirrored over the USB cable, with your mouse as the finger. Round or rectangular.
 - **Frame rate charts from the device's own clock.** A still screen is shown as still, not as 0 fps.
