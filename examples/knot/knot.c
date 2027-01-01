@@ -18,6 +18,7 @@
 #define KNOTS 3
 #define GLOSS 128              /* the picture of the light, by where a surface faces */
 #define HUES 32
+#define CELL 16
 #define TAU 6.2831853f
 
 typedef struct { float x, y, z; } v3;
@@ -32,12 +33,18 @@ static uint8_t gloss[GLOSS * GLOSS];
 static uint16_t paint[HUES][256];
 static v3 shapes[KNOTS][RINGS];
 static float ring_cos[SIDES], ring_sin[SIDES];
-static vertex verts[VERTS];
-static uint16_t order[PLACES];              /* quads, band after band */
-static uint16_t first[BANDS + 1];
-static uint8_t hue_of[RINGS];
-static spark sparks[SPARKS];
-static struct { int16_t l, r; } span[BANDS], before[BANDS];   /* what each band covers, now and in the last frame */
+static uint32_t now_in[BANDS], before[BANDS];   /* what each band covers, now and in the last frame: a bit for every CELL pixels across */
+/* All that drawing needs to know. There are two, so that one frame can be worked out while the one before is still being drawn. */
+typedef struct {
+    vertex verts[VERTS];
+    uint16_t order[PLACES];                 /* quads, band after band */
+    uint16_t first[BANDS + 1];
+    uint8_t hue_of[RINGS];
+    spark sparks[SPARKS];
+    struct { knot_area_t area[KNOT_AREAS]; int n; uint8_t of[32]; } parts[BANDS];   /* what to draw of a band, and which part a cell is in */
+} scene;
+static scene scenes[2];
+static int latest;
 
 static int shape_from, shape_to;
 static float tied = 1, hold;                /* how far into the next shape, and how long this one has been there */
@@ -126,7 +133,6 @@ void knot_start(int w, int h, bool round, bool swapped)
             shapes[k][i] = (v3){ out * cosf(p), out * sinf(p), knots[k].r * 1.25f * sinf(q) };
         }
     for (int i = 0; i < SIDES; i++) { ring_cos[i] = cosf(TAU * i / SIDES); ring_sin[i] = sinf(TAU * i / SIDES); }
-    for (int b = 0; b < n_bands; b++) { before[b].l = 0; before[b].r = (int16_t)(w - 1); }
     all_next = true;
 }
 
@@ -152,11 +158,34 @@ void knot_finger(int x, int y, bool pressed)
 
 static void cover(int y1, int y2, int x1, int x2)
 {
-    if (y2 < 0 || y1 >= H) return;
+    if (y2 < 0 || y1 >= H || x2 < 0 || x1 >= W) return;
     const int a = y1 < 0 ? 0 : y1 / KNOT_BAND, b = y2 >= H ? n_bands - 1 : y2 / KNOT_BAND;
-    for (int i = a; i <= b; i++) {
-        if (x1 < span[i].l) span[i].l = (int16_t)x1;
-        if (x2 > span[i].r) span[i].r = (int16_t)x2;
+    const int l = x1 < 0 ? 0 : x1 / CELL, r = (x2 >= W ? W - 1 : x2) / CELL;
+    const uint32_t cells = (2u << r) - (1u << l);
+    for (int i = a; i <= b; i++) now_in[i] |= cells;
+}
+
+/* What of a band goes to the screen: where something is, and where something was. The holes between are left out when they are wide
+ * enough to be worth another trip. A quad never lies across a hole, so it belongs to one part. */
+static void part(scene *s, int b, uint32_t cells, int reach)
+{
+    const int y = b * KNOT_BAND, h = H - y < KNOT_BAND ? H - y : KNOT_BAND, mid = W / 2;
+    s->parts[b].n = 0;
+    memset(s->parts[b].of, KNOT_AREAS, sizeof(s->parts[b].of));
+    for (int i = 0; i * CELL < W;) {
+        if (!(cells >> i & 1)) { i++; continue; }
+        int end = i + 1;
+        for (int k = end; k * CELL < W && (k <= end + 1 || s->parts[b].n == KNOT_AREAS - 1); k++) if (cells >> k & 1) end = k + 1;
+        int l = i * CELL, r = end * CELL < W ? end * CELL : W;
+        if (l < mid - reach) l = mid - reach;
+        if (r > mid + reach) r = mid + reach;
+        l = l < 0 ? 0 : l & ~1;          /* many panels only take even beginnings and odd ends */
+        r = r > W ? W : (r + 1) & ~1;
+        if (l < r) {
+            memset(s->parts[b].of + i, s->parts[b].n, (size_t)(end - i));
+            s->parts[b].area[s->parts[b].n++] = (knot_area_t){ l, y, r - l, h };
+        }
+        i = end;
     }
 }
 
@@ -181,8 +210,9 @@ static void move(float dt)
     else if ((hold += dt) > 4.5f) knot_next();
 }
 
-void IRAM_ATTR knot_frame(uint32_t now_us)
+int IRAM_ATTR knot_frame(uint32_t now_us)
 {
+    scene *const s = &scenes[latest ^= 1];
     static uint32_t last;
     static float t;
     static v3 centre[RINGS];
@@ -214,7 +244,7 @@ void IRAM_ATTR knot_frame(uint32_t now_us)
 #define LOOK(p) ({ const v3 q = (p); const float z1 = q.z * cy - q.x * sy; (v3){ q.x * cy + q.z * sy, q.y * cx - z1 * sx, q.y * sx + z1 * cx }; })
     const float step_c = cosf(-off / RINGS), step_s = sinf(-off / RINGS);
     float rc = 1, rs = 0;
-    vertex *out = verts;
+    vertex *out = s->verts;
     for (int i = 0; i < RINGS; i++) {
         const v3 c = LOOK(centre[i]), a = LOOK(side1[i]), b = LOOK(side2[i]);
         const v3 a2 = { a.x * rc + b.x * rs, a.y * rc + b.y * rs, a.z * rc + b.z * rs }, b2 = { b.x * rc - a.x * rs, b.y * rc - a.y * rs, b.z * rc - a.z * rs };
@@ -232,18 +262,18 @@ void IRAM_ATTR knot_frame(uint32_t now_us)
             out->u = (int16_t)((f.x * .5f + .5f) * ((GLOSS - 1) * 256));
             out->v = (int16_t)((f.y * .5f + .5f) * ((GLOSS - 1) * 256));
         }
-        hue_of[i] = (uint8_t)((int)(i * (HUES * 2.0f / RINGS) + t * (HUES * .11f)) % HUES);
+        s->hue_of[i] = (uint8_t)((int)(i * (HUES * 2.0f / RINGS) + t * (HUES * .11f)) % HUES);
     }
 
     /* Which quads face the eye, and which bands they touch. */
-    for (int b = 0; b < n_bands; b++) { span[b].l = (int16_t)W; span[b].r = -1; }
+    memset(now_in, 0, sizeof(now_in));
     static uint16_t count[BANDS + 1];
     static struct { uint16_t quad; uint8_t from, to; } seen[FACING];
     int n_seen = 0;
     memset(count, 0, sizeof(count));
-    const vertex *here = verts;
+    const vertex *here = s->verts;
     for (int ring = 0; ring < RINGS; ring++, here += SIDES) {
-        const vertex *const on = ring + 1 == RINGS ? verts : here + SIDES;
+        const vertex *const on = ring + 1 == RINGS ? s->verts : here + SIDES;
         for (int side = 0, next = 1; side < SIDES && n_seen < FACING; side++, next = next + 1 == SIDES ? 0 : next + 1) {
             const vertex *a = here + side, *b = here + next, *c = on + side, *d = on + next;
             if ((d->x - a->x) * (b->y - c->y) - (d->y - a->y) * (b->x - c->x) >= 0) continue;
@@ -265,44 +295,40 @@ void IRAM_ATTR knot_frame(uint32_t now_us)
         }
     }
     static uint16_t fill[BANDS];
-    first[0] = 0;
+    s->first[0] = 0;
     for (int b = 0; b < n_bands; b++) {
-        fill[b] = first[b];
-        first[b + 1] = (uint16_t)(first[b] + count[b] > PLACES ? PLACES : first[b] + count[b]);
+        fill[b] = s->first[b];
+        s->first[b + 1] = (uint16_t)(s->first[b] + count[b] > PLACES ? PLACES : s->first[b] + count[b]);
     }
     for (int i = 0; i < n_seen; i++)
         for (int k = seen[i].from; k <= seen[i].to; k++)
-            if (fill[k] < first[k + 1]) order[fill[k]++] = seen[i].quad;
+            if (fill[k] < s->first[k + 1]) s->order[fill[k]++] = seen[i].quad;
 
     /* Sparks that circle it, in front of it and behind it. */
     for (int i = 0; i < SPARKS; i++) {
-        const float s = i * 2.399963f, lane = 1.15f + .42f * ((i * 37) % SPARKS) / SPARKS, a = s + t * (.5f + .35f * ((i * 17) % 7) / 7);
-        const v3 p = LOOK(((v3){ lane * wave(a + TAU / 4), lane * wave(a) * .94f, .62f * wave(s * 3 + t * .8f) }));
-        const float near = over(4.6f - p.z), glow = .35f + .65f * fabsf(wave(s * 5 + t * 1.7f));
-        sparks[i].x = (int16_t)(mx + p.x * near * size);
-        sparks[i].y = (int16_t)(my + p.y * near * size);
-        sparks[i].near = (uint16_t)(near * 180000.0f);
-        sparks[i].color = rgb(glow, glow * .82f, glow * (.62f + .38f * (i & 1)));
-        cover(sparks[i].y - 1, sparks[i].y + 1, sparks[i].x - 1, sparks[i].x + 1);
+        const float own = i * 2.399963f, lane = 1.15f + .42f * ((i * 37) % SPARKS) / SPARKS, a = own + t * (.5f + .35f * ((i * 17) % 7) / 7);
+        const v3 p = LOOK(((v3){ lane * wave(a + TAU / 4), lane * wave(a) * .94f, .62f * wave(own * 3 + t * .8f) }));
+        const float near = over(4.6f - p.z), glow = .35f + .65f * fabsf(wave(own * 5 + t * 1.7f));
+        s->sparks[i].x = (int16_t)(mx + p.x * near * size);
+        s->sparks[i].y = (int16_t)(my + p.y * near * size);
+        s->sparks[i].near = (uint16_t)(near * 180000.0f);
+        s->sparks[i].color = rgb(glow, glow * .82f, glow * (.62f + .38f * (i & 1)));
+        cover(s->sparks[i].y - 1, s->sparks[i].y + 1, s->sparks[i].x - 1, s->sparks[i].x + 1);
     }
 #undef LOOK
 
     const float rim = W * .5f;
     for (int b = 0; b < n_bands; b++) {
-        int l = span[b].l < before[b].l ? span[b].l : before[b].l, r = span[b].r > before[b].r ? span[b].r : before[b].r;
-        before[b] = span[b];
-        if (all_next || all_always) { l = 0; r = W - 1; }
         int reach = W;
         if (is_round) {   /* the corners of a round glass are never seen */
             const float y1 = b * KNOT_BAND, y2 = y1 + KNOT_BAND, d = y1 > my ? y1 - my : y2 < my ? my - y2 : 0;
             reach = d >= rim ? 0 : (int)sqrtf(rim * rim - d * d) + 1;
         }
-        if (l < mx - reach) l = (int)mx - reach;
-        if (r > mx + reach) r = (int)mx + reach;
-        span[b].l = (int16_t)(l < 0 ? 0 : l & ~1);          /* many panels only take even beginnings and odd ends */
-        span[b].r = (int16_t)(r > W - 1 ? W - 1 : r | 1);
+        part(s, b, all_next || all_always ? 0xFFFFFFFFu : now_in[b] | before[b], reach);
+        before[b] = now_in[b];
     }
     all_next = false;
+    return latest;
 }
 
 /* Where the side from p to q crosses the middle of each row of this band: the first pixel to its right. Two quads that share a
@@ -377,24 +403,38 @@ static inline __attribute__((always_inline)) void quad(const vertex *a, const ve
     }
 }
 
-knot_area_t IRAM_ATTR knot_band(int band, uint16_t *px, uint16_t *depth)
+bool knot_still(int frame, int band) { return scenes[frame].parts[band].n == 0; }
+
+int IRAM_ATTR knot_band(int frame, int band, uint16_t *px, uint16_t *depth, const knot_area_t **areas)
 {
-    const int y0 = band * KNOT_BAND, h = H - y0 < KNOT_BAND ? H - y0 : KNOT_BAND, x0 = span[band].l, w = span[band].r - x0 + 1;
-    if (w <= 0) return (knot_area_t){ 0, y0, 0, h };
-    memset(px, 0, (size_t)w * h * 2);
-    memset(depth, 0, (size_t)w * h * 2);
-    for (int i = first[band]; i < first[band + 1]; i++) {
-        const int q = order[i], ring = q / SIDES, side = q - ring * SIDES;
-        const vertex *const here = verts + ring * SIDES, *const on = ring + 1 == RINGS ? verts : here + SIDES;
-        const int next = side + 1 == SIDES ? 0 : side + 1;
-        quad(here + side, here + next, on + side, on + next, paint[hue_of[ring]], px, depth, x0, y0, w, h);
+    const scene *const s = &scenes[frame];
+    const int n = s->parts[band].n, y0 = band * KNOT_BAND;
+    const knot_area_t *const area = *areas = s->parts[band].area;
+    size_t at[KNOT_AREAS + 1];
+    at[0] = 0;
+    for (int i = 0; i < n; i++) at[i + 1] = at[i] + (size_t)(area[i].w * area[i].h);
+    memset(px, 0, at[n] * 2);
+    memset(depth, 0, at[n] * 2);
+    for (int i = s->first[band]; i < s->first[band + 1]; i++) {
+        const int q = s->order[i], ring = q / SIDES, side = q - ring * SIDES;
+        const vertex *const here = s->verts + ring * SIDES, *const on = ring + 1 == RINGS ? s->verts : here + SIDES;
+        const int next = side + 1 == SIDES ? 0 : side + 1, x = here[side].x >> 6;
+        const int p = s->parts[band].of[x < 0 ? 0 : x >= W ? (W - 1) / CELL : x / CELL];
+        if (p >= n) continue;
+        quad(here + side, here + next, on + side, on + next, paint[s->hue_of[ring]], px + at[p], depth + at[p], area[p].x, y0, area[p].w, area[p].h);
     }
-    for (int i = 0; i < SPARKS; i++)
+    for (int i = 0; i < SPARKS; i++) {
+        const int sx = s->sparks[i].x, sy = s->sparks[i].y - y0;
+        if (sx < 0 || sx >= W || sy < -1 || sy > KNOT_BAND) continue;
+        const int p = s->parts[band].of[sx / CELL];
+        if (p >= n) continue;
+        const int w = area[p].w;
         for (int dy = -1; dy <= 1; dy++)
             for (int dx = -1; dx <= 1; dx++) {
                 if (dx && dy) continue;
-                const int x = sparks[i].x + dx - x0, y = sparks[i].y + dy - y0;
-                if (x >= 0 && x < w && y >= 0 && y < h && sparks[i].near > depth[y * w + x]) px[y * w + x] = sparks[i].color;
+                const int x = sx + dx - area[p].x, y = sy + dy;
+                if (x >= 0 && x < w && y >= 0 && y < area[p].h && s->sparks[i].near > depth[at[p] + (size_t)(y * w + x)]) px[at[p] + (size_t)(y * w + x)] = s->sparks[i].color;
             }
-    return (knot_area_t){ x0, y0, w, h };
+    }
+    return n;
 }

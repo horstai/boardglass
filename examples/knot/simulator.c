@@ -32,10 +32,11 @@ int main(int argc, char **argv)
         bool down;
         if (boardglass_touch(&x, &y, &down)) knot_finger(x, y, down);
         boardglass_frame_begin();
-        knot_frame(bg.micros());
+        const int frame = knot_frame(bg.micros());
         for (int b = 0; b < knot_bands(); b++) {
-            const knot_area_t a = knot_band(b, px, depth);
-            if (a.w) boardglass_pixels(a.x, a.y, a.w, a.h, px, a.w);
+            const knot_area_t *a;
+            const uint16_t *from = px;
+            for (int n = knot_band(frame, b, px, depth, &a); n > 0; n--, from += a->w * a->h, a++) boardglass_pixels(a->x, a->y, a->w, a->h, from, a->w);
         }
         boardglass_frame_end(true);
         boardglass_poll();
