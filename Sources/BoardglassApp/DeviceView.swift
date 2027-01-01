@@ -7,6 +7,8 @@ struct DeviceView: View {
     @Binding var log: Bool
 
     var body: some View {
+        VStack(spacing: 0) {
+        Color.clear.frame(height: 1)     // keeps the panes off the toolbar, or macOS insets each of them again
         VSplitView {
             Group {
                 switch device.state {
@@ -15,8 +17,10 @@ struct DeviceView: View {
                 default: Waiting(device: device)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 220, maxHeight: .infinity)
-            if log || device.state == .plain { LogView(device: device).frame(minHeight: 120, idealHeight: 200) }
+            .frame(maxWidth: .infinity, minHeight: 220, idealHeight: 900, maxHeight: .infinity)
+            .layoutPriority(1)
+            if log || device.state == .plain { LogView(device: device).frame(minHeight: 120, idealHeight: 170, maxHeight: device.state == .plain ? .infinity : 420) }
+        }
         }
         .navigationTitle(device.name)
         .navigationSubtitle(subtitle)
@@ -145,7 +149,7 @@ private struct Actions: View {
 
     var body: some View {
         if let actions = device.hello?.actions, !actions.isEmpty {
-            HStack(spacing: 6) {
+            HStack(spacing: 18) {
                 ForEach(actions, id: \.self) { name in
                     Button(name) { Task { do { try await device.run(action: name) } catch { model.trouble = error.localizedDescription } } }
                 }

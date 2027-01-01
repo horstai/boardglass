@@ -38,6 +38,9 @@ struct BoardglassApp: App {
 final class Delegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+        // For screenshots: BOARDGLASS_APPEARANCE=light or dark, whatever the Mac is set to.
+        if let wanted = ProcessInfo.processInfo.environment["BOARDGLASS_APPEARANCE"] { NSApp.appearance = NSAppearance(named: wanted == "light" ? .aqua : .darkAqua) }
         MainActor.assumeIsolated { Model.shared.start() }
     }
     func applicationWillTerminate(_ notification: Notification) { MainActor.assumeIsolated { Model.shared.stop() } }
@@ -76,10 +79,13 @@ final class Model {
     var selected: Device? { hub.device(selection) }
 
     func start() {
-        hub.start()
+        let env = ProcessInfo.processInfo.environment
+        if env["BOARDGLASS_PORTS"] != "off" { hub.start() }     // off: simulators only, for screenshots
         let server = HubServer(desk: desk)
         do { try server.start(); self.server = server } catch { agentsTrouble = error.localizedDescription }
-        for name in ProcessInfo.processInfo.environment["BOARDGLASS_SIMULATORS"]?.split(separator: ",") ?? [] { startDemo(size: String(name), round: name == "466x466") }
+        for name in env["BOARDGLASS_SIMULATORS"]?.split(separator: ",") ?? [] { startDemo(size: String(name), round: name == "466x466") }
+        sheet = env["BOARDGLASS_SHEET"].flatMap(Sheet.init(rawValue:))
+        if let id = env["BOARDGLASS_SELECT"] { Task { try? await Task.sleep(for: .seconds(3)); selection = id } }
     }
 
     func stop() {

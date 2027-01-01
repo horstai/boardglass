@@ -255,7 +255,8 @@ public final class Device: Identifiable {
         case .stats(let stats):
             let frames = stats.list
             heard?.append(contentsOf: frames)
-            recent.append(contentsOf: frames)
+            // A lone redraw now and then (a clock's hand) isn't motion, and would stand in the chart as a stall.
+            if frames.filter({ $0.gap != nil }).count >= 5 { recent.append(contentsOf: frames) }
             if recent.count > 180 { recent.removeFirst(recent.count - 180) }
             heapLeast = stats.heapLeast ?? heapLeast
             count += 1

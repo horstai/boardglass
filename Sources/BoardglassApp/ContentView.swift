@@ -14,13 +14,13 @@ struct ContentView: View {
             Group {
                 if let device = model.selected { DeviceView(device: device, log: $log).id(device.id) } else { Welcome() }
             }
+            .toolbar { tools }
             .inspector(isPresented: $inspector) {
                 Group {
                     if let device = model.selected { Inspector(device: device) } else { ContentUnavailableView("No device", systemImage: "gauge.with.dots.needle.33percent") }
                 }
                 .inspectorColumnWidth(min: 270, ideal: 310, max: 420)
             }
-            .toolbar { tools }
         }
         .tint(Look.accent)
         .onAppear { model.settle() }
