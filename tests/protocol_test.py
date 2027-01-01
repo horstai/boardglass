@@ -94,11 +94,12 @@ def unpack_live(packed, canvas, width):
         parts.append((step, x1, y1, w, h))
     # What came at half the size: the pixels between are the middle of their neighbours, once every part is in its place.
     middle = lambda a, b: (a & b) + (((a ^ b) & 0xF7DE) >> 1)
-    for step, x1, y1, w, h in parts:
-        if step == 1: continue
+    half = [p[1:] for p in parts if p[0] == 2]
+    for x1, y1, w, h in half:   # all rows first: a part's last row needs the finished row below it, which is in another part
         for y in range(y1, y1 + h, 2):
             row = y * width
             for x in range(x1 + 1, x1 + w, 2): canvas[row + x] = middle(canvas[row + x - 1], canvas[row + x + 1] if x + 1 < width else canvas[row + x - 1])
+    for x1, y1, w, h in half:
         for y in range(y1 + 1, y1 + h, 2):
             row, below = y * width, (y + 1) * width if (y + 1) * width < len(canvas) else (y - 1) * width
             for x in range(x1, x1 + w): canvas[row + x] = middle(canvas[row - width + x], canvas[below + x])

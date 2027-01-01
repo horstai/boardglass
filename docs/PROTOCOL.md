@@ -61,7 +61,7 @@ exactly what is on the screen. The bytes are one part after another:
 | `FE` | a pixel, low byte first |
 
 Steps go round at the ends (31 + 1 is 0 for red and blue, 63 + 1 is 0 for green). Every pixel but a repeated one is then remembered at place
-`(pixel * 0x9E35 & 0xFFFF) >> 10`. Once all parts are in their places, fill the gaps of those with step 2 from their neighbors, also across the edge of a part.
+`(pixel * 0x9E35 & 0xFFFF) >> 10`. Once all parts are in their places, fill the gaps of those with step 2 from their neighbors, also across the edge of a part: along the rows of all parts first, then the rows between.
 `unpack_live` in `tests/protocol_test.py` does all of it.
 
 ## Stats
