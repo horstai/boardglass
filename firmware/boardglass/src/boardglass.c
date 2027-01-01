@@ -269,9 +269,12 @@ static void touch(const char *id, const char *args)
 
 static void finger_done(uint32_t now)
 {
-    if (finger.at == UP) { finger.at = NONE; ok(finger.id); }
+    if (finger.at == UP) { finger.at = NONE; if (*finger.id) ok(finger.id); }
     else if (finger.at == WAITS && now - finger.asked > 3000000) { finger.at = NONE; err(finger.id, "nothing on the device reads touch"); }
-    /* Once down it is never just forgotten: the next look at it lifts it, however late. */
+    else if (finger.at == DOWN && *finger.id && now - finger.from > finger.ms * 1000 + 3000000) {
+        err(finger.id, "the device stopped reading touch");
+        *finger.id = 0;   /* answered, but still down: the next look at it lifts it, however late */
+    }
 }
 
 /* ---------- commands ---------- */
