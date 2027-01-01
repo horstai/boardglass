@@ -1,0 +1,124 @@
+import AppKit
+import BoardglassKit
+import SwiftUI
+
+@main
+struct BoardglassApp: App {
+    @NSApplicationDelegateAdaptor private var delegate: Delegate
+    @State private var model = Model.shared
+
+    var body: some Scene {
+        Window("Boardglass", id: "main") {
+            ContentView()
+                .environment(model)
+                .frame(minWidth: 860, minHeight: 560)
+        }
+        .defaultSize(width: 1240, height: 800)
+        .windowToolbarStyle(.unified)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New Simulator…") { model.sheet = .simulator }.keyboardShortcut("n")
+                Button("Connect Your Agent…") { model.sheet = .agent }.keyboardShortcut("k")
+            }
+            CommandMenu("Device") {
+                Button("Copy Screenshot") { model.copyScreenshot() }.keyboardShortcut("c", modifiers: [.command, .shift]).disabled(model.selected?.picture == nil)
+                Button("Save Screenshot…") { model.saveScreenshot() }.keyboardShortcut("s").disabled(model.selected?.picture == nil)
+                Divider()
+                Button("Actual Size") { model.zoom = .actual }.keyboardShortcut("1")
+                Button("Fit in Window") { model.zoom = .fit }.keyboardShortcut("0")
+                Divider()
+                Button("Reconnect") { model.selected?.reconnect() }.keyboardShortcut("r").disabled(model.selected == nil)
+                Button("Release Port") { model.selected?.release("You released it") }.disabled(model.selected?.port == nil)
+            }
+            CommandGroup(replacing: .help) { Link("Boardglass on GitHub", destination: URL(string: Boardglass.home)!) }
+        }
+    }
+}
+
+final class Delegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        MainActor.assumeIsolated { Model.shared.start() }
+    }
+    func applicationWillTerminate(_ notification: Notification) { MainActor.assumeIsolated { Model.shared.stop() } }
+    // Agents go on working with the window closed.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
+
+@MainActor @Observable
+final class Model {
+    static let shared = Model()
+
+    enum Sheet: String, Identifiable { case agent, simulator; var id: String { rawValue } }
+    enum Zoom { case fit, actual }
+
+    let hub = Hub()
+    let desk: Desk
+    @ObservationIgnored private var server: HubServer?
+    var selection: String? { didSet { show() } }
+    var sheet: Sheet?
+    var zoom = Zoom.fit
+    var trouble: String?
+    var agentsTrouble: String?
+    var copied = false
+
+    private init() {
+        desk = Desk(hub: hub, demo: Self.demo)
+    }
+
+    /// Next to the app's other resources, or where a build from source leaves it.
+    private static var demo: String? {
+        let here = [Bundle.main.resourceURL?.appendingPathComponent("bin/boardglass-demo").path, ProcessInfo.processInfo.environment["BOARDGLASS_DEMO"],
+                    FileManager.default.currentDirectoryPath + "/build/demo/boardglass-demo"]
+        return here.compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    var selected: Device? { hub.device(selection) }
+
+    func start() {
+        hub.start()
+        let server = HubServer(desk: desk)
+        do { try server.start(); self.server = server } catch { agentsTrouble = error.localizedDescription }
+        for name in ProcessInfo.processInfo.environment["BOARDGLASS_SIMULATORS"]?.split(separator: ",") ?? [] { startDemo(size: String(name), round: name == "466x466") }
+    }
+
+    func stop() {
+        server?.stop()
+        hub.stop()
+    }
+
+    private func show() { for device in hub.devices { device.seen = device.id == selection } }
+
+    /// The first device that comes is shown by itself.
+    func settle() {
+        if selected == nil { selection = hub.devices.first { $0.state == .live }?.id ?? hub.devices.first?.id }
+    }
+
+    func startDemo(size: String, round: Bool, name: String? = nil) {
+        do { selection = hub.start(try desk.demo(size: size, round: round, name: name ?? "Demo \(size)")).id } catch { trouble = error.localizedDescription }
+    }
+
+    func copyScreenshot() {
+        guard let device = selected, let png = device.picture?.png(round: device.hello?.round ?? false) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setData(png, forType: .png)
+        withAnimation { copied = true }
+        Task { try? await Task.sleep(for: .seconds(1.4)); withAnimation { copied = false } }
+    }
+
+    func saveScreenshot() {
+        guard let device = selected, let png = device.picture?.png(round: device.hello?.round ?? false) else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(device.name).png"
+        panel.allowedContentTypes = [.png]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try png.write(to: url) } catch { trouble = error.localizedDescription }
+    }
+}
+
+enum Look {
+    static let mint = Color(red: 0.24, green: 0.86, blue: 0.71)
+    static let accent = Color(red: 0.13, green: 0.66, blue: 0.56)
+    static let amber = Color(red: 1, green: 0.72, blue: 0.30)
+    static let coral = Color(red: 1, green: 0.42, blue: 0.37)
+}
