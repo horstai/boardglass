@@ -77,10 +77,10 @@ public final class HubServer: @unchecked Sendable {
         let bound = HubSocket.with(a) { Darwin.bind(fd, $0, $1) }
         umask(old)
         guard bound == 0, listen(fd, 16) == 0 else { throw DeviceError("Agents can't connect: \(String(cString: strerror(errno)))") }
-        let fd = fd
+        let listening = fd
         Thread.detachNewThread { [self] in
             while true {
-                let client = accept(fd, nil, nil)
+                let client = accept(listening, nil, nil)
                 if client < 0 { if errno == EINTR || errno == ECONNABORTED { continue }; return }
                 var on: Int32 = 1
                 setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
