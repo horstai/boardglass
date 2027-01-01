@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define KNOT_BAND 16        /* rows drawn at a time */
+#define KNOT_BAND 32        /* rows drawn at a time */
 #define KNOT_MOST 480       /* the largest width and height */
 
 /* swapped: pixels come out as RGB565 with the high byte first, as most panels want them. */

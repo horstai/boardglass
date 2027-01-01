@@ -6,6 +6,8 @@ CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 CONFIG_FREERTOS_HZ=1000
+# Some fast memory for the code that sends, which runs for every band.
+CONFIG_SPI_MASTER_IN_IRAM=y
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 # Both cores draw without a break, so neither idles often enough for the watchdog.
 CONFIG_ESP_TASK_WDT_INIT=n

@@ -66,7 +66,7 @@ static atomic_bool taken[INKS];
 static atomic_int next_band;                                    /* bands are taken from the top by whoever is free */
 static struct { knot_area_t a; int ink; atomic_bool done; } drawn[(SIDE + KNOT_BAND - 1) / KNOT_BAND];
 static atomic_bool going_out;                                   /* a band is on its way to the panel */
-static uint32_t draw_us[2], send_us, idle_us;                   /* for the log */
+static uint32_t draw_us[2], send_us, show_us, idle_us;                   /* for the log */
 
 static bool IRAM_ATTR gone_out(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *e, void *arg)
 {
@@ -107,8 +107,10 @@ static void IRAM_ATTR draw_and_send(void)
             atomic_store(&going_out, true);
             out = k;
             send(&a, ink[k]);
+            const uint32_t then = bg.micros();
             boardglass_pixels(a.x, a.y, a.w, a.h, ink[k], a.w);   /* while it goes out */
-            send_us += bg.micros() - from;
+            send_us += then - from;
+            show_us += bg.micros() - then;
         } else if (!draw_one(0)) {
             const uint32_t from = bg.micros();
             while (!(atomic_load(&drawn[b].done) && !atomic_load(&going_out)) && bg.micros() - from < 50) { }
@@ -215,10 +217,10 @@ void app_main(void)
         frames++;
         if (bg.micros() - told > 2000000) {
             const float k = 1e-3f / frames;
-            ESP_LOGI("knot", "%.1f frames/s | a frame takes %.1f ms: moving %.1f, drawing %.1f and %.1f on the other core, sending %.1f, waiting %.1f",
-                     frames * 1e6f / (bg.micros() - told), busy_us * k, move_us * k, draw_us[0] * k, draw_us[1] * k, send_us * k, idle_us * k);
+            ESP_LOGI("knot", "%.1f frames/s | a frame takes %.1f ms: moving %.1f, drawing %.1f and %.1f on the other core, sending %.1f, for Boardglass %.1f, waiting %.1f",
+                     frames * 1e6f / (bg.micros() - told), busy_us * k, move_us * k, draw_us[0] * k, draw_us[1] * k, send_us * k, show_us * k, idle_us * k);
             told = bg.micros();
-            frames = move_us = busy_us = draw_us[0] = draw_us[1] = send_us = idle_us = 0;
+            frames = move_us = busy_us = draw_us[0] = draw_us[1] = send_us = show_us = idle_us = 0;
         }
         due += FRAME_US;
         int32_t left = (int32_t)(due - bg.micros());
