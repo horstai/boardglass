@@ -5,7 +5,7 @@
 <p align="center"><b>The macOS device hub for ESP32 boards and simulators.</b><br>
 See the screen, tap and swipe it, chart its frame rate, and let your coding agent check its own firmware over MCP.</p>
 
-<!-- hero -->
+![Boardglass showing a simulator, its frame rate and what an agent did](docs/images/app-dark.png)
 
 Your coding agent can write firmware. It can't see the screen. So you flash, look, describe what's wrong, and go round again.
 Boardglass closes that loop: the agent builds, flashes, takes a screenshot, taps through the change, measures the frame rate, reads the log, and
