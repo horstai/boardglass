@@ -108,6 +108,7 @@ static bool IRAM_ATTR gone_out(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_ev
     panel_us += bg.micros() - panel_from;
     atomic_store(&going_out, false);
     vTaskNotifyGiveFromISR(sender, &woken);
+    portYIELD_FROM_ISR(woken);   /* the driver ignores what this returns, and then the sender would sleep until the next tick */
     return woken;
 }
 
