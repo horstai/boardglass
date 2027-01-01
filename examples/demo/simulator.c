@@ -20,6 +20,7 @@ static void previous(void) { demo_page(-1); }
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout, NULL, _IOLBF, 0);   /* the log is read as it comes, not when a buffer is full */
     int w = 466, h = 466;
     bool round = false;
     const char *name = "Demo";

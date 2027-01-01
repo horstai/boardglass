@@ -132,7 +132,6 @@ final class DemoTests: XCTestCase {
         }
         _ = try await call("tap", ["text": "Tap to start"])
         _ = try await call("wait_for_text", ["text": "tap to pause", "seconds": 3])
-        try await Task.sleep(for: .milliseconds(700))         // the demo prints through a buffer it empties on its own beat
         let log = try await call("read_logs", ["contains": "timer"])
         XCTAssertTrue(log.contains("running"), log)
         let speed = try await call("measure_frame_rate", ["seconds": 2, "from_x": 380, "from_y": 233, "to_x": 80, "to_y": 233])

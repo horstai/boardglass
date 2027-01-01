@@ -23,7 +23,8 @@ On that board, an ESP32-S3 at 240 MHz with a 466 x 466 screen, an agent measured
 | Tiles instead of pairs of triangles, and the next frame begins while the last goes out | 55 | It dips when the knot is large, and the screen's time doesn't explain it |
 | The sender wakes the moment the screen is free, not at the next tick | **60** | 0 of 1,830 frames late in 30 seconds |
 
-All while Boardglass mirrored the screen, which costs the board 5 to 8 ms a frame on one core. One round in between made it slower, and the last row's number
+All with the board keeping a copy of its screen for Boardglass, which costs 5 to 8 ms a frame on one core, but with no pictures on the cable: Boardglass
+pauses them while it measures. One round in between made it slower, and the last row's number
 showed why. Today `Send everything` gives 49, and with `One core` too it gives 44.
 
 ```bash
