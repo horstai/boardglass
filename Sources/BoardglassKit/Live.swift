@@ -85,6 +85,9 @@ struct LiveCanvas {
                             canvas[row + x] = middle(canvas[row + x - 1], canvas[x + 1 < width ? row + x + 1 : row + x - 1])
                         }
                     }
+                }
+                // Only now the rows between: they reach into the next part, whose own row has to be whole first.
+                for part in halves {
                     for y in stride(from: part.y + 1, to: part.y + part.h, by: 2) {
                         let row = y * width, below = y + 1 < height ? row + width : row - width
                         for x in part.x..<part.x + part.w { canvas[row + x] = middle(canvas[row - width + x], canvas[below + x]) }
