@@ -25,6 +25,7 @@ static i2c_master_dev_handle_t glass;
 static boardglass_config_t bg;
 static TaskHandle_t drawer, helper;
 static bool whole, alone;
+static bool gone_out(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *e, void *arg);
 
 static void command(uint8_t c, const void *data, size_t n) { ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(panel, 0x02 << 24 | c << 8, data, n)); }
 
@@ -34,7 +35,7 @@ static void start_panel(void)
                                    .max_transfer_sz = SIDE * KNOT_BAND * 2, .flags = SPICOMMON_BUSFLAG_QUAD };
     ESP_ERROR_CHECK(spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO));
     const esp_lcd_panel_io_spi_config_t io = { .cs_gpio_num = 12, .dc_gpio_num = -1, .pclk_hz = 40 * 1000 * 1000, .trans_queue_depth = 4,
-                                               .lcd_cmd_bits = 32, .lcd_param_bits = 8, .flags.quad_mode = true };
+                                               .lcd_cmd_bits = 32, .lcd_param_bits = 8, .on_color_trans_done = gone_out, .flags.quad_mode = true };
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)SPI2_HOST, &io, &panel));
     gpio_config(&(gpio_config_t){ .pin_bit_mask = 1ULL << 39, .mode = GPIO_MODE_OUTPUT });
     gpio_set_level(39, 0);
@@ -59,27 +60,60 @@ static void send(const knot_area_t *a, const uint16_t *px)
 
 /* ---------- drawing, on both cores ---------- */
 
-static uint16_t *ink[2][2], *depth[2];   /* each core draws into one while its other goes out */
-static atomic_int next_band, sent;       /* bands are taken by whoever is free, and go out in order */
-static uint32_t draw_us[2], wait_us;     /* for the log */
+#define INKS 4
+static uint16_t *ink[INKS], *depth[2];
+static atomic_bool taken[INKS];
+static atomic_int next_band;                                    /* bands are taken from the top by whoever is free */
+static struct { knot_area_t a; int ink; atomic_bool done; } drawn[(SIDE + KNOT_BAND - 1) / KNOT_BAND];
+static atomic_bool going_out;                                   /* a band is on its way to the panel */
+static uint32_t draw_us[2], send_us, idle_us;                   /* for the log */
 
-static void IRAM_ATTR draw_bands(int me)
+static bool IRAM_ATTR gone_out(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *e, void *arg)
 {
-    static int which[2];
-    for (int b; (b = atomic_fetch_add(&next_band, 1)) < knot_bands();) {
-        uint16_t *const px = ink[me][which[me]];
-        const uint32_t t0 = bg.micros();
-        const knot_area_t a = knot_band(b, px, depth[me]);
-        const uint32_t t1 = bg.micros();
-        while (atomic_load(&sent) != b) { }   /* the other core still has the one above */
-        if (a.w) {
-            boardglass_pixels(a.x, a.y, a.w, a.h, px, a.w);
-            send(&a, px);
-            which[me] ^= 1;
+    (void)io; (void)e; (void)arg;
+    atomic_store(&going_out, false);
+    return false;
+}
+
+/* Draws one band, if there is one left and room for it. */
+static bool IRAM_ATTR draw_one(int me)
+{
+    int k = 0;
+    while (k < INKS && atomic_exchange(&taken[k], true)) k++;
+    if (k == INKS) return false;
+    const int b = atomic_fetch_add(&next_band, 1);
+    if (b >= knot_bands()) { atomic_store(&taken[k], false); return false; }
+    const uint32_t from = bg.micros();
+    drawn[b].a = knot_band(b, ink[k], depth[me]);
+    drawn[b].ink = k;
+    draw_us[me] += bg.micros() - from;
+    atomic_store(&drawn[b].done, true);
+    return true;
+}
+
+/* One core talks to the panel, because its driver isn't made for two. It draws too, whenever the panel is still busy. */
+static void IRAM_ATTR draw_and_send(void)
+{
+    static int out = -1;   /* the ink that is going out, or went out last */
+    for (int b = 0; b < knot_bands();) {
+        if (atomic_load(&drawn[b].done) && !atomic_load(&going_out)) {
+            const knot_area_t a = drawn[b].a;
+            const int k = drawn[b].ink;
+            atomic_store(&drawn[b].done, false);
+            b++;
+            if (out >= 0) { atomic_store(&taken[out], false); out = -1; }
+            if (!a.w) { atomic_store(&taken[k], false); continue; }
+            const uint32_t from = bg.micros();
+            atomic_store(&going_out, true);
+            out = k;
+            send(&a, ink[k]);
+            boardglass_pixels(a.x, a.y, a.w, a.h, ink[k], a.w);   /* while it goes out */
+            send_us += bg.micros() - from;
+        } else if (!draw_one(0)) {
+            const uint32_t from = bg.micros();
+            while (!(atomic_load(&drawn[b].done) && !atomic_load(&going_out)) && bg.micros() - from < 50) { }
+            idle_us += bg.micros() - from;
         }
-        draw_us[me] += t1 - t0;
-        if (!me) wait_us += bg.micros() - t1;
-        atomic_store(&sent, b + 1);
     }
 }
 
@@ -88,7 +122,7 @@ static void help(void *arg)
     (void)arg;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        draw_bands(1);
+        while (atomic_load(&next_band) < knot_bands()) draw_one(1);
         xTaskNotifyGive(drawer);
     }
 }
@@ -142,8 +176,11 @@ void app_main(void)
     boardglass_esp_idf(&bg);
     for (int i = 0; i < 2; i++) {
         depth[i] = heap_caps_malloc(SIDE * KNOT_BAND * 2, MALLOC_CAP_INTERNAL);
-        for (int k = 0; k < 2; k++) ink[i][k] = heap_caps_malloc(SIDE * KNOT_BAND * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-        assert(depth[i] && ink[i][0] && ink[i][1]);
+        assert(depth[i]);
+    }
+    for (int i = 0; i < INKS; i++) {
+        ink[i] = heap_caps_malloc(SIDE * KNOT_BAND * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        assert(ink[i]);
     }
     start_panel();
     start_touch();
@@ -166,10 +203,9 @@ void app_main(void)
         boardglass_frame_begin();
         knot_frame(began);
         move_us += bg.micros() - began;
-        atomic_store(&sent, 0);
         atomic_store(&next_band, 0);
         if (!alone) xTaskNotifyGive(helper);
-        draw_bands(0);
+        draw_and_send();
         if (!alone) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         boardglass_frame_end(true);
         busy_us += bg.micros() - began;
@@ -179,10 +215,10 @@ void app_main(void)
         frames++;
         if (bg.micros() - told > 2000000) {
             const float k = 1e-3f / frames;
-            ESP_LOGI("knot", "%.1f frames/s | a frame takes %.1f ms: moving %.1f, drawing %.1f + %.1f on the other core, sending and waiting %.1f",
-                     frames * 1e6f / (bg.micros() - told), busy_us * k, move_us * k, draw_us[0] * k, draw_us[1] * k, wait_us * k);
+            ESP_LOGI("knot", "%.1f frames/s | a frame takes %.1f ms: moving %.1f, drawing %.1f and %.1f on the other core, sending %.1f, waiting %.1f",
+                     frames * 1e6f / (bg.micros() - told), busy_us * k, move_us * k, draw_us[0] * k, draw_us[1] * k, send_us * k, idle_us * k);
             told = bg.micros();
-            frames = move_us = busy_us = draw_us[0] = draw_us[1] = wait_us = 0;
+            frames = move_us = busy_us = draw_us[0] = draw_us[1] = send_us = idle_us = 0;
         }
         due += FRAME_US;
         int32_t left = (int32_t)(due - bg.micros());

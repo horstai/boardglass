@@ -14,7 +14,7 @@ makes it fast, so you (or your agent) can see what each is worth on your own boa
 
 ```bash
 cmake -B build/knot examples/knot && cmake --build build/knot                       # as a simulator
-boardglass start-simulator $PWD/build/knot/boardglass-knot --round
+boardglass start-simulator -- $PWD/build/knot/boardglass-knot --round
 python3 tests/knot_test.py build/knot/boardglass-knot
 
 cd examples/knot/esp32 && idf.py build flash                                        # on a Waveshare ESP32-S3-Touch-AMOLED-1.75
