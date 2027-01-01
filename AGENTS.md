@@ -6,6 +6,7 @@ A native macOS hub for ESP32 boards and simulators, with an MCP server. README.m
 |---|---|
 | `firmware/boardglass` | The C library for devices. Portable C11, no allocation but the screen's copy, everything on the thread that draws |
 | `examples/demo` | An LVGL 9.4 app built as a simulator |
+| `examples/knot` | Real-time 3D without LVGL, as a simulator and on a real board. Measure both after a change to the library |
 | `Sources/BoardglassKit` | Ports, protocol, devices, tools, socket, MCP. No UI |
 | `Sources/BoardglassApp` | The SwiftUI app |
 | `Sources/BoardglassCLI` | The `boardglass` command, also the MCP server |
@@ -27,7 +28,8 @@ see, look at the window in light and dark. For firmware, run both test suites, a
 
 ## Rules
 
-- Nothing leaves the Mac: no analytics, no network calls, no accounts.
+- Nothing leaves the Mac: no analytics, no accounts, and no network calls but one. The downloaded app looks for updates (`Updates.swift`), after asking; a copy built from source doesn't.
+- `scripts/release.sh` makes the download. The address of `appcast.xml` is in every installed copy, so it never changes.
 - A tool's error says what is there and what to do next, because an agent reads it.
 - A tool's command runs in the agent's process (see `flash`), never in the app.
 - The library must cost nothing with `BOARDGLASS_ENABLED=0`, and never block drawing for a reader that is gone.

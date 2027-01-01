@@ -16,6 +16,7 @@ struct BoardglassApp: App {
         .defaultSize(width: 1240, height: 800)
         .windowToolbarStyle(.unified)
         .commands {
+            if let updates = Updates.shared { CommandGroup(after: .appInfo) { UpdateCommands(updates: updates) } }
             CommandGroup(replacing: .newItem) {
                 Button("New Simulator…") { model.sheet = .simulator }.keyboardShortcut("n")
                 Button("Connect Your Agent…") { model.sheet = .agent }.keyboardShortcut("k")
@@ -41,7 +42,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
         // For screenshots: BOARDGLASS_APPEARANCE=light or dark, whatever the Mac is set to.
         if let wanted = ProcessInfo.processInfo.environment["BOARDGLASS_APPEARANCE"] { NSApp.appearance = NSAppearance(named: wanted == "light" ? .aqua : .darkAqua) }
-        MainActor.assumeIsolated { Model.shared.start() }
+        MainActor.assumeIsolated {
+            Model.shared.start()
+            _ = Updates.shared
+        }
         // For stills and footage: BOARDGLASS_SCREEN=retina puts the window on a screen with two pixels to the point, if there is one.
         if ProcessInfo.processInfo.environment["BOARDGLASS_SCREEN"] == "retina" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
