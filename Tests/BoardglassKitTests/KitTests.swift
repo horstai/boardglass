@@ -46,7 +46,7 @@ final class KitTests: XCTestCase {
 
     @MainActor func testTwoBoardsAreTwoDevicesAndKeepTheirName() {
         let hub = Hub()
-        func port(_ path: String, _ serial: String) -> Port { Port(path: path, vendor: 0xFFFF, product: 1, productName: "Gadget", serial: serial) }
+        func port(_ path: String, _ serial: String) -> BoardglassKit.Port { BoardglassKit.Port(path: path, vendor: 0xFFFF, product: 1, productName: "Gadget", serial: serial) }
         hub.see([port("/dev/cu.none1", "AA:BB:CC:DD:EE:01"), port("/dev/cu.none2", "AA:BB:CC:DD:EE:02")])
         XCTAssertEqual(hub.boards.map(\.id), ["board-ee01", "board-ee02"])
         hub.see([port("/dev/cu.none2", "AA:BB:CC:DD:EE:02")])
