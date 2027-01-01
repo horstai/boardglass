@@ -16,7 +16,7 @@ fixes what it finds before it comes back to you.
 - **Frame rate charts from the device's own clock.** A still screen is shown as still, not as 0 fps.
 - **Simulators beside boards.** A demo at six screen sizes is included, and any program that speaks a small text protocol joins in.
 - **An MCP server with 13 tools.** Claude Code, Codex, Cursor, or anything else that speaks MCP.
-- **Native.** SwiftUI, no Electron, no account, nothing leaves your Mac.
+- **Native.** SwiftUI, no Electron, no account, nothing leaves your Mac. The downloaded app goes online only to look for updates, and asks first.
 
 ## Start
 

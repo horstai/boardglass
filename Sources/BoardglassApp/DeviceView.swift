@@ -204,7 +204,7 @@ private struct SetupView: View {
                         .frame(width: 68, height: 68).background(Look.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     VStack(alignment: .leading, spacing: 4) {
                         Text("\(device.name) is connected").font(.title2.weight(.semibold))
-                        Text("Its log is below. To see and touch its screen, add a small library to its firmware.").foregroundStyle(.secondary)
+                        Text(device.announced ? "Its firmware has Boardglass but isn't answering. The log below shows how far it got." : "Its log is below. To see and touch its screen, add a small library to its firmware.").foregroundStyle(.secondary)
                     }
                 }
                 Picker("", selection: $way) { Text("Ask Your Agent").tag(0); Text("ESP-IDF").tag(1); Text("Arduino").tag(2) }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 380)

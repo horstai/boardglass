@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds dist/Boardglass.app: the app, the boardglass command and the demo simulator, for Apple silicon and Intel.
 #   scripts/build-app.sh            signed for this Mac only
-#   SIGN="Developer ID Application: ..." scripts/build-app.sh     for others; notarize it afterwards
+#   scripts/release.sh              for everybody: signed, notarized, and able to update itself
 #   FAST=1 scripts/build-app.sh     this Mac's processor only
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -15,10 +15,17 @@ cmake --build build/demo-release -j "$(sysctl -n hw.ncpu)" >/dev/null
 
 app=dist/Boardglass.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/bin"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/bin" "$app/Contents/Frameworks"
 cp "$bin/BoardglassApp" "$app/Contents/MacOS/Boardglass"
 cp "$bin/boardglass-cli" "$app/Contents/Resources/bin/boardglass"
 cp build/demo-release/boardglass-demo "$app/Contents/Resources/bin/"
+cp -R "$bin/Sparkle.framework" "$app/Contents/Frameworks/"
+install_name_tool -add_rpath @executable_path/../Frameworks "$app/Contents/MacOS/Boardglass"
+# Only a release looks for updates: a copy built from source would be replaced by somebody else's build.
+updates=
+if [ -n "${UPDATE_KEY:-}" ]; then
+    updates="<key>SUFeedURL</key><string>https://horstai.com/boardglass/appcast.xml</string><key>SUPublicEDKey</key><string>$UPDATE_KEY</string><key>SUVerifyUpdateBeforeExtraction</key><true/>"
+fi
 cp design/Boardglass.icns "$app/Contents/Resources/"
 cp LICENSE "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
@@ -35,10 +42,12 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 <key>NSHighResolutionCapable</key><true/>
+$updates
 </dict></plist>
 PLIST
 sign=${SIGN:--}
 if [ "$sign" = - ]; then options=(); else options=(--options runtime --timestamp); fi
-for file in "$app/Contents/Resources/bin/"* "$app"; do codesign --force --sign "$sign" ${options[@]+"${options[@]}"} "$file"; done
+sparkle="$app/Contents/Frameworks/Sparkle.framework"
+for file in "$sparkle/Versions/B/XPCServices/"*.xpc "$sparkle/Versions/B/Autoupdate" "$sparkle/Versions/B/Updater.app" "$sparkle" "$app/Contents/Resources/bin/"* "$app"; do codesign --force --sign "$sign" ${options[@]+"${options[@]}"} "$file"; done
 codesign --verify --deep --strict "$app"
 echo "$app ($version)"
