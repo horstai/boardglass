@@ -132,7 +132,7 @@ void knot_start(int w, int h, bool round, bool swapped)
 
 int knot_bands(void) { return n_bands; }
 void knot_whole(void) { all_next = true; }
-void knot_always_whole(bool on) { all_always = on; all_next = true; }
+void knot_always_whole(bool on) { all_always = on; }
 
 void knot_next(void)
 {
@@ -305,73 +305,75 @@ void IRAM_ATTR knot_frame(uint32_t now_us)
     all_next = false;
 }
 
-/* One triangle, or the part of it in this band. Only whole numbers from row to row and from pixel to pixel. */
-static inline __attribute__((always_inline)) void triangle(const vertex *a, const vertex *b, const vertex *c, const uint16_t *ink,
-                                                           uint16_t *px, uint16_t *depth, int x0, int y0, int w, int h)
+/* Where the side from p to q crosses the middle of each row of this band: the first pixel to its right. Two quads that share a
+ * side get the same answer, so there is never a gap between them. */
+static inline __attribute__((always_inline)) void edge(const vertex *p, const vertex *q, int16_t *at, int y0, int h)
 {
-    const vertex *s;
-    if (b->y < a->y) { s = a; a = b; b = s; }
-    if (c->y < a->y) { s = a; a = c; c = s; }
-    if (c->y < b->y) { s = b; b = c; c = s; }
-    /* A row belongs to it when the middle of the row does. */
-    int top = (a->y + 31) >> 6, low = (c->y + 31) >> 6;
-    const int bend = (b->y + 31) >> 6;
+    if (q->y < p->y) { const vertex *s = p; p = q; q = s; }
+    int top = (p->y + 31) >> 6, low = (q->y + 31) >> 6;   /* a row belongs to it when the middle of the row does */
     if (top < y0) top = y0;
     if (low > y0 + h) low = y0 + h;
     if (top >= low) return;
-    const int abx = b->x - a->x, aby = b->y - a->y, acx = c->x - a->x, acy = c->y - a->y, area = abx * acy - acx * aby;
-    if (area > -48 && area < 48) return;   /* a hundredth of a pixel */
+    const int32_t step = ((q->x - p->x) * 65536) / (q->y - p->y);
+    int32_t x = p->x * 1024 + ((step * (top * 64 + 32 - p->y)) >> 6) + 0x7FFF;
+    for (at += top - y0; top < low; top++, x += step) *at++ = (int16_t)(x >> 16);
+}
 
-    /* near, u and v are planes over the screen: their steps to the right and down, near in 16.16, v and u in 7.9 in one number. */
+/* Four corners that face the eye, a b d c around it, drawn in one go as if they were flat; the tube is fine enough for that. */
+static inline __attribute__((always_inline)) void quad(const vertex *a, const vertex *b, const vertex *c, const vertex *d, const uint16_t *ink,
+                                                       uint16_t *px, uint16_t *depth, int x0, int y0, int w, int h)
+{
+    int top = a->y, low = top;
+    if (b->y < top) top = b->y; else if (b->y > low) low = b->y;
+    if (c->y < top) top = c->y; else if (c->y > low) low = c->y;
+    if (d->y < top) top = d->y; else if (d->y > low) low = d->y;
+    top = (top + 31) >> 6;
+    low = (low + 31) >> 6;
+    if (top < y0) top = y0;
+    if (low > y0 + h) low = y0 + h;
+    if (top >= low) return;
+
+    int16_t from[KNOT_BAND], to[KNOT_BAND];
+#define SIDE(p, q) edge(p, q, q->y < p->y ? to : from, y0, h)   /* going down is on the left */
+    SIDE(a, c); SIDE(c, d); SIDE(d, b); SIDE(b, a);
+#undef SIDE
+
+    /* near, u and v are planes over the screen, laid through the two diagonals: their steps to the right and down, near in 16.16,
+     * v and u in 7.9 in one number. */
+    const int px1 = d->x - a->x, py1 = d->y - a->y, px2 = b->x - c->x, py2 = b->y - c->y, area = px1 * py2 - px2 * py1;
+    if (area > -96 && area < 96) return;
     const float k = 64 * over((float)area);
-#define RIGHT(f, scale) (int32_t)((float)((b->f - a->f) * acy - (c->f - a->f) * aby) * (k * (scale)))
-#define DOWN(f, scale) (int32_t)((float)((c->f - a->f) * abx - (b->f - a->f) * acx) * (k * (scale)))
+#define RIGHT(f, scale) (int32_t)((float)((d->f - a->f) * py2 - (b->f - c->f) * py1) * (k * (scale)))
+#define DOWN(f, scale) (int32_t)((float)((b->f - c->f) * px1 - (d->f - a->f) * px2) * (k * (scale)))
     const int32_t nr = RIGHT(near, 65536), nd = DOWN(near, 65536), ur = RIGHT(u, 2), ud = DOWN(u, 2), vr = RIGHT(v, 2), vd = DOWN(v, 2);
 #undef RIGHT
 #undef DOWN
     const uint32_t tr = ((uint32_t)vr << 16) + (uint32_t)ur, td = ((uint32_t)vd << 16) + (uint32_t)ud;
-    /* All three in the middle of the pixel at (xa, top). */
-    const int xa = a->x >> 6, fx = 32 - (a->x & 63), ya = a->y >> 6, fy = 32 - (a->y & 63), down = top - ya;
-    uint32_t n0 = ((uint32_t)a->near << 16) + (uint32_t)((nr >> 6) * fx + (nd >> 6) * fy) + (uint32_t)nd * (uint32_t)down;
-    const int32_t u0 = a->u * 2 + ((ur * fx + ud * fy) >> 6) + ud * down, v0 = a->v * 2 + ((vr * fx + vd * fy) >> 6) + vd * down;
+    /* All three in the middle of the pixel at (xa, top), from the middle of the four. */
+    const int mx = (a->x + b->x + c->x + d->x) >> 2, my = (a->y + b->y + c->y + d->y) >> 2;
+    const int xa = mx >> 6, fx = 32 - (mx & 63), fy = 32 - (my & 63), down = top - (my >> 6);
+    uint32_t n0 = (((uint32_t)a->near + b->near + c->near + d->near) << 14) + (uint32_t)((nr >> 6) * fx + (nd >> 6) * fy) + (uint32_t)nd * (uint32_t)down;
+    const int32_t u0 = ((a->u + b->u + c->u + d->u) >> 1) + ((ur * fx + ud * fy) >> 6) + ud * down,
+                  v0 = ((a->v + b->v + c->v + d->v) >> 1) + ((vr * fx + vd * fy) >> 6) + vd * down;
     uint32_t t0 = ((uint32_t)v0 << 16) + (uint32_t)u0;
 
-    /* The long side from a to c, and the two short ones, in 16.16. */
-    const int mid = top * 64 + 32;
-    const int32_t long_step = (acx * 65536) / acy;
-    int32_t e1 = a->x * 1024 + ((long_step * (mid - a->y)) >> 6), e2 = 0, short_step = 0;
-    if (top < bend) {
-        short_step = (abx * 65536) / aby;
-        e2 = a->x * 1024 + ((short_step * (mid - a->y)) >> 6);
-    }
-    bool second = false;
     uint16_t *row = px + (top - y0) * w - x0, *deep = depth + (top - y0) * w - x0;
-    for (int y = top; y < low; y++, row += w, deep += w) {
-        if (y >= bend && !second) {
-            second = true;
-            short_step = ((c->x - b->x) * 65536) / (c->y - b->y);
-            e2 = b->x * 1024 + ((short_step * (y * 64 + 32 - b->y)) >> 6);
-        }
-        int l = (e1 + 0x7FFF) >> 16, r = (e2 + 0x7FFF) >> 16;
-        if (l > r) { const int was = l; l = r; r = was; }
+    for (int y = top; y < low; y++, row += w, deep += w, n0 += (uint32_t)nd, t0 += td) {
+        int l = from[y - y0], r = to[y - y0];
         if (l < x0) l = x0;
         if (r > x0 + w) r = x0 + w;
-        if (l < r) {
-            uint32_t n = n0 + (uint32_t)nr * (uint32_t)(l - xa), t = t0 + tr * (uint32_t)(l - xa);
-            uint16_t *to = row + l, *far = deep + l;
-            for (int left = r - l; left > 0; left--) {
-                const uint32_t d = n >> 16;
-                if (d > *far) {
-                    *far = (uint16_t)d;
-                    *to = ink[gloss[(t >> 25) * GLOSS + (t >> 9 & (GLOSS - 1))]];
-                }
-                n += (uint32_t)nr; t += tr; to++; far++;
+        int left = r - l;
+        if (left <= 0) continue;
+        uint32_t n = n0 + (uint32_t)nr * (uint32_t)(l - xa), t = t0 + tr * (uint32_t)(l - xa);
+        uint16_t *out = row + l, *far = deep + l;
+        for (; left > 0; left--) {
+            const uint32_t now = n >> 16;
+            if (now > *far) {
+                *far = (uint16_t)now;
+                *out = ink[gloss[(t >> 25) * GLOSS + (t >> 9 & (GLOSS - 1))]];
             }
+            n += (uint32_t)nr; t += tr; out++; far++;
         }
-        n0 += (uint32_t)nd;
-        t0 += td;
-        e1 += long_step;
-        e2 += short_step;
     }
 }
 
@@ -382,12 +384,10 @@ knot_area_t IRAM_ATTR knot_band(int band, uint16_t *px, uint16_t *depth)
     memset(px, 0, (size_t)w * h * 2);
     memset(depth, 0, (size_t)w * h * 2);
     for (int i = first[band]; i < first[band + 1]; i++) {
-        const int quad = order[i], ring = quad / SIDES, side = quad - ring * SIDES;
+        const int q = order[i], ring = q / SIDES, side = q - ring * SIDES;
         const vertex *const here = verts + ring * SIDES, *const on = ring + 1 == RINGS ? verts : here + SIDES;
         const int next = side + 1 == SIDES ? 0 : side + 1;
-        const uint16_t *const ink = paint[hue_of[ring]];
-        triangle(here + side, on + side, on + next, ink, px, depth, x0, y0, w, h);
-        triangle(here + side, on + next, here + next, ink, px, depth, x0, y0, w, h);
+        quad(here + side, here + next, on + side, on + next, paint[hue_of[ring]], px, depth, x0, y0, w, h);
     }
     for (int i = 0; i < SPARKS; i++)
         for (int dy = -1; dy <= 1; dy++)

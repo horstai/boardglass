@@ -1,7 +1,7 @@
 /* The knot on a Waveshare ESP32-S3-Touch-AMOLED-1.75 (466 x 466, CO5300 over four data lines, CST9217 touch).
  *
  * Two things cost the time here: drawing, and sending. The whole screen takes longer to send than a picture lasts at 60 a
- * second, so only what changed goes out; and both cores draw, band by band, while the one before is on its way. */
+ * second, so only what changed goes out. Both cores draw, band by band, while the bands before are on their way. */
 #include "boardglass.h"
 #include "knot.h"
 #include <stdatomic.h>
@@ -12,6 +12,7 @@
 #include "esp_heap_caps.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -23,8 +24,7 @@
 static esp_lcd_panel_io_handle_t panel;
 static i2c_master_dev_handle_t glass;
 static boardglass_config_t bg;
-static TaskHandle_t drawer, helper;
-static bool whole, alone;
+static volatile bool brighten;   /* the first picture is in: light it */
 static bool gone_out(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *e, void *arg);
 
 static void command(uint8_t c, const void *data, size_t n) { ESP_ERROR_CHECK(esp_lcd_panel_io_tx_param(panel, 0x02 << 24 | c << 8, data, n)); }
@@ -60,72 +60,70 @@ static void send(const knot_area_t *a, const uint16_t *px)
 
 /* ---------- drawing, on both cores ---------- */
 
-#define INKS 4
+/* Bands have a number that goes on from frame to frame. Whoever is free draws the next one into an ink; then the sender puts it
+ * on the panel and the helper shows it to Boardglass, each in order, and after both the ink is free again. So nobody waits for
+ * the panel, and the next picture is begun while the last bands of this one still go out. */
+#define INKS 5
 static uint16_t *ink[INKS], *depth[2];
-static atomic_bool taken[INKS];
-static atomic_int next_band;                                    /* bands are taken from the top by whoever is free */
-static struct { knot_area_t a; int ink; atomic_bool done; } drawn[(SIDE + KNOT_BAND - 1) / KNOT_BAND];
-static atomic_bool going_out;                                   /* a band is on its way to the panel */
-static uint32_t draw_us[2], send_us, show_us, idle_us;                   /* for the log */
+static atomic_int uses[INKS];                       /* 2 while neither has had it, 0 when free */
+static knot_area_t area[INKS];
+static atomic_int to_send[INKS], to_show[INKS];     /* of band n at n % INKS: its ink + 1. There are never more under way */
+static atomic_uint next_band, open_to, done;        /* the next to draw, the first that isn't there yet, how many are drawn */
+static atomic_bool going_out;
+static TaskHandle_t sender;
+static volatile uint32_t draw_us[2], panel_us, panel_from, show_us, sent_px;   /* for the log */
+
+static void finished(int k) { atomic_fetch_sub(&uses[k], 1); }
+
+static bool IRAM_ATTR draw_one(int me)
+{
+    if (atomic_load(&next_band) >= atomic_load(&open_to)) return false;
+    int k = 0;
+    for (; k < INKS; k++) { int free = 0; if (atomic_compare_exchange_strong(&uses[k], &free, 2)) break; }
+    if (k == INKS) return false;
+    unsigned n = atomic_load(&next_band);
+    do if (n >= atomic_load(&open_to)) { atomic_store(&uses[k], 0); return false; }
+    while (!atomic_compare_exchange_weak(&next_band, &n, n + 1));
+    const uint32_t from = bg.micros();
+    area[k] = knot_band((int)(n % (unsigned)knot_bands()), ink[k], depth[me]);
+    draw_us[me] += bg.micros() - from;
+    atomic_store(&to_show[n % INKS], k + 1);
+    atomic_store(&to_send[n % INKS], k + 1);
+    atomic_fetch_add(&done, 1);
+    xTaskNotifyGive(sender);
+    return true;
+}
 
 static bool IRAM_ATTR gone_out(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *e, void *arg)
 {
     (void)io; (void)e; (void)arg;
+    BaseType_t woken = pdFALSE;
+    panel_us += bg.micros() - panel_from;
     atomic_store(&going_out, false);
-    return false;
+    vTaskNotifyGiveFromISR(sender, &woken);
+    return woken;
 }
 
-/* Draws one band, if there is one left and room for it. */
-static bool IRAM_ATTR draw_one(int me)
-{
-    int k = 0;
-    while (k < INKS && atomic_exchange(&taken[k], true)) k++;
-    if (k == INKS) return false;
-    const int b = atomic_fetch_add(&next_band, 1);
-    if (b >= knot_bands()) { atomic_store(&taken[k], false); return false; }
-    const uint32_t from = bg.micros();
-    drawn[b].a = knot_band(b, ink[k], depth[me]);
-    drawn[b].ink = k;
-    draw_us[me] += bg.micros() - from;
-    atomic_store(&drawn[b].done, true);
-    return true;
-}
-
-/* One core talks to the panel, because its driver isn't made for two. It draws too, whenever the panel is still busy. */
-static void IRAM_ATTR draw_and_send(void)
-{
-    static int out = -1;   /* the ink that is going out, or went out last */
-    for (int b = 0; b < knot_bands();) {
-        if (atomic_load(&drawn[b].done) && !atomic_load(&going_out)) {
-            const knot_area_t a = drawn[b].a;
-            const int k = drawn[b].ink;
-            atomic_store(&drawn[b].done, false);
-            b++;
-            if (out >= 0) { atomic_store(&taken[out], false); out = -1; }
-            if (!a.w) { atomic_store(&taken[k], false); continue; }
-            const uint32_t from = bg.micros();
-            atomic_store(&going_out, true);
-            out = k;
-            send(&a, ink[k]);
-            const uint32_t then = bg.micros();
-            boardglass_pixels(a.x, a.y, a.w, a.h, ink[k], a.w);   /* while it goes out */
-            send_us += then - from;
-            show_us += bg.micros() - then;
-        } else if (!draw_one(0)) {
-            const uint32_t from = bg.micros();
-            while (!(atomic_load(&drawn[b].done) && !atomic_load(&going_out)) && bg.micros() - from < 50) { }
-            idle_us += bg.micros() - from;
-        }
-    }
-}
-
-static void help(void *arg)
+/* The only one that talks to the panel: its driver isn't made for two. */
+static void IRAM_ATTR send_bands(void *arg)
 {
     (void)arg;
-    for (;;) {
+    int out = -1;
+    for (unsigned n = 0;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        while (atomic_load(&next_band) < knot_bands()) draw_one(1);
-        xTaskNotifyGive(drawer);
+        for (int k; !atomic_load(&going_out); n++) {
+            if (out >= 0) { finished(out); out = -1; }
+            k = atomic_load(&to_send[n % INKS]) - 1;
+            if (k < 0) break;
+            if (brighten) { brighten = false; command(0x51, (uint8_t[]){ 0xD0 }, 1); }
+            atomic_store(&to_send[n % INKS], 0);
+            if (!area[k].w) { finished(k); continue; }
+            out = k;
+            panel_from = bg.micros();
+            atomic_store(&going_out, true);
+            sent_px += (uint32_t)(area[k].w * area[k].h);
+            send(&area[k], ink[k]);
+        }
     }
 }
 
@@ -165,62 +163,82 @@ static void start_touch(void)
     xTaskCreatePinnedToCore(feel, "feel", 3072, NULL, 8, NULL, 1);
 }
 
-/* ---------- */
+/* ---------- what Boardglass may ask ---------- */
 
-static void send_whole(void) { knot_always_whole(whole = !whole); ESP_LOGI("knot", "sends %s", whole ? "the whole screen" : "only what changed"); }
-static void one_core(void) { alone = !alone; ESP_LOGI("knot", "draws on %s", alone ? "one core" : "both cores"); }
+static atomic_uint pointed;                         /* the computer's finger: as `finger`, and bit 30 while it is in charge */
+static atomic_bool want_next, want_whole, always_whole, alone;
+
+static void next(void) { atomic_store(&want_next, true); }
+static void redraw(void) { atomic_store(&want_whole, true); }
+static void send_whole(void) { const bool on = !atomic_load(&always_whole); atomic_store(&always_whole, on); ESP_LOGI("knot", "sends %s", on ? "the whole screen" : "only what changed"); }
+static void one_core(void) { const bool on = !atomic_load(&alone); atomic_store(&alone, on); ESP_LOGI("knot", "draws on %s", on ? "one core" : "both cores"); }
+
+/* On the other core, and the only one that calls Boardglass: shows it every band, and draws in between. */
+static void IRAM_ATTR help(void *arg)
+{
+    (void)arg;
+    const unsigned bands = (unsigned)knot_bands();
+    for (unsigned n = 0;;) {
+        const int k = atomic_load(&to_show[n % INKS]) - 1;
+        if (k >= 0) {
+            atomic_store(&to_show[n % INKS], 0);
+            const uint32_t from = bg.micros();
+            if (n % bands == 0) boardglass_frame_begin();
+            if (area[k].w) boardglass_pixels(area[k].x, area[k].y, area[k].w, area[k].h, ink[k], area[k].w);
+            finished(k);
+            if (++n % bands == 0) {
+                int x, y;
+                bool down;
+                boardglass_frame_end(true);
+                boardglass_poll();
+                atomic_store(&pointed, boardglass_touch(&x, &y, &down) ? (down ? 1u << 31 : 0) | 1u << 30 | (unsigned)x << 16 | (unsigned)y : 0);
+            }
+            show_us += bg.micros() - from;
+        } else if (atomic_load(&alone) || !draw_one(1)) esp_rom_delay_us(5);
+    }
+}
 
 void app_main(void)
 {
-    static const boardglass_action_t actions[] = { { "Next knot", knot_next }, { "Send everything", send_whole }, { "One core", one_core } };
+    static const boardglass_action_t actions[] = { { "Next knot", next }, { "Send everything", send_whole }, { "One core", one_core } };
     bg = (boardglass_config_t){ .name = "Knot", .board = "ESP32-S3 1.75\" AMOLED", .version = "0.1.0", .width = SIDE, .height = SIDE, .round = true,
-                                .swapped = true, .redraw = knot_whole, .actions = actions, .n_actions = 3 };
+                                .swapped = true, .redraw = redraw, .actions = actions, .n_actions = 3 };
     boardglass_esp_idf(&bg);
-    for (int i = 0; i < 2; i++) {
-        depth[i] = heap_caps_malloc(SIDE * KNOT_BAND * 2, MALLOC_CAP_INTERNAL);
-        assert(depth[i]);
-    }
-    for (int i = 0; i < INKS; i++) {
-        ink[i] = heap_caps_malloc(SIDE * KNOT_BAND * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-        assert(ink[i]);
+    for (int i = 0; i < 2 + INKS; i++) {
+        uint16_t *const room = heap_caps_malloc(SIDE * KNOT_BAND * 2, MALLOC_CAP_INTERNAL | (i < 2 ? MALLOC_CAP_8BIT : MALLOC_CAP_DMA));
+        assert(room);
+        if (i < 2) depth[i] = room; else ink[i - 2] = room;
     }
     start_panel();
     start_touch();
     knot_start(SIDE, SIDE, true, true);
     boardglass_start(&bg);
+    xTaskCreatePinnedToCore(send_bands, "send", 4096, NULL, 10, &sender, 0);
+    xTaskCreatePinnedToCore(help, "help", 4096, NULL, 5, NULL, 1);
     ESP_LOGI("knot", "ready, %u bytes of fast memory left", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-    drawer = xTaskGetCurrentTaskHandle();
-    vTaskPrioritySet(NULL, 5);
-    xTaskCreatePinnedToCore(help, "help", 4096, NULL, 5, &helper, 1);
 
-    uint32_t due = bg.micros(), told = due, frames = 0, move_us = 0, busy_us = 0;
+    uint32_t due = bg.micros(), told = due, frames = 0, move_us = 0;
     for (bool lit = false;;) {
-        int x, y;
-        bool down;
-        const unsigned f = atomic_load(&finger);
-        if (!boardglass_touch(&x, &y, &down)) { down = f >> 31; x = f >> 16 & 0x7FFF; y = f & 0xFFFF; }
-        knot_finger(x, y, down);
+        unsigned f = atomic_load(&pointed);
+        if (!f) f = atomic_load(&finger);
+        knot_finger(f >> 16 & 0x3FFF, f & 0xFFFF, f >> 31);
+        if (atomic_exchange(&want_next, false)) knot_next();
+        if (atomic_exchange(&want_whole, false)) knot_whole();
+        knot_always_whole(atomic_load(&always_whole));
 
         const uint32_t began = bg.micros();
-        boardglass_frame_begin();
         knot_frame(began);
         move_us += bg.micros() - began;
-        atomic_store(&next_band, 0);
-        if (!alone) xTaskNotifyGive(helper);
-        draw_and_send();
-        if (!alone) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        boardglass_frame_end(true);
-        busy_us += bg.micros() - began;
-        if (!lit) { command(0x51, (uint8_t[]){ 0xD0 }, 1); lit = true; }
-        boardglass_poll();
+        atomic_fetch_add(&open_to, (unsigned)knot_bands());
+        while (atomic_load(&done) != atomic_load(&open_to)) if (!draw_one(0)) esp_rom_delay_us(5);
 
-        frames++;
+        if (++frames == 2 && !lit) { lit = true; brighten = true; }
         if (bg.micros() - told > 2000000) {
             const float k = 1e-3f / frames;
-            ESP_LOGI("knot", "%.1f frames/s | a frame takes %.1f ms: moving %.1f, drawing %.1f and %.1f on the other core, sending %.1f, for Boardglass %.1f, waiting %.1f",
-                     frames * 1e6f / (bg.micros() - told), busy_us * k, move_us * k, draw_us[0] * k, draw_us[1] * k, send_us * k, show_us * k, idle_us * k);
+            ESP_LOGI("knot", "%.1f frames/s | of each frame, in ms: moving %.1f, drawing %.1f and %.1f on the other core, Boardglass %.1f | panel busy %.1f for %u pixels",
+                     frames * 1e6f / (bg.micros() - told), move_us * k, draw_us[0] * k, draw_us[1] * k, show_us * k, panel_us * k, (unsigned)(sent_px / frames));
             told = bg.micros();
-            frames = move_us = busy_us = draw_us[0] = draw_us[1] = send_us = show_us = idle_us = 0;
+            frames = move_us = draw_us[0] = draw_us[1] = show_us = panel_us = sent_px = 0;
         }
         due += FRAME_US;
         int32_t left = (int32_t)(due - bg.micros());
