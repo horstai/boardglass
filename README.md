@@ -23,7 +23,9 @@ on a real board, by measuring it here after every change.
 
 ## Start
 
-You need macOS 14, Xcode 16 or newer, and CMake (`brew install cmake`).
+**[Download Boardglass](https://horstai.com/boardglass/download)** for macOS 14 or newer, drag it to Applications and open it. It asks once whether it may look for updates.
+
+Or build it yourself, with Xcode 16 or newer and CMake (`brew install cmake`):
 
 ```bash
 git clone https://github.com/horstai/boardglass && cd boardglass
