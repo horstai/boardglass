@@ -10,6 +10,7 @@ class Device:
     def __init__(self, *command):
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.lines, self.stats, self.log, self.n, self.ready = queue.Queue(), [], [], 0, False
+        self.packed, self.pictures = b"", queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
@@ -17,6 +18,9 @@ class Device:
             line = raw.decode(errors="replace").rstrip("\n")
             if line.startswith("@bg ! stats "): self.stats.append(json.loads(line[12:]))
             elif line == "@bg ! ready": self.ready = True
+            elif line.startswith("@bg ! : "): self.packed += base64.b64decode(line[8:])
+            elif line.startswith("@bg ! picture "):
+                self.pictures.put((time.monotonic(), json.loads(line[14:]), self.packed)); self.packed = b""
             elif line.startswith("@bg "): self.lines.put(line[4:])
             else: self.log.append(line)
 
@@ -60,6 +64,47 @@ class Device:
     def stop(self): self.process.stdin.close(); return self.process.wait(3)
 
 
+def unpack_live(packed, canvas, width):
+    """Puts one live picture into the canvas; the reference for docs/PROTOCOL.md. Gives the parts as (step, x, y, w, h)."""
+    at, parts = 0, []
+    while at < len(packed):
+        step, x1, y1, w, h = struct.unpack_from("<BHHHH", packed, at); at += 9
+        assert step in (1, 2) and w and h and x1 + w <= width and (y1 + h) * width <= len(canvas), (step, x1, y1, w, h)
+        places = [y * width + x for y in range(y1, y1 + h, step) for x in range(x1, x1 + w, step)]
+        seen, last, n = [0] * 64, 0, 0
+        while n < len(places):
+            op = packed[at]; at += 1
+            if op < 0x40:
+                assert n + op + 1 <= len(places)
+                for _ in range(op + 1): canvas[places[n]] = last; n += 1
+                continue
+            r, g, b = last >> 11, last >> 5 & 63, last & 31
+            if op < 0x80: r += (op >> 4 & 3) - 2; g += (op >> 2 & 3) - 2; b += (op & 3) - 2
+            elif op < 0xC0:
+                dg, both = (op & 63) - 32, packed[at]; at += 1
+                r += (dg >> 1) + (both >> 4) - 8; g += dg; b += (dg >> 1) + (both & 15) - 8
+            elif op < 0xFE: r = None
+            else:
+                assert op == 0xFE
+                last, = struct.unpack_from("<H", packed, at); at += 2; r = None; op = 0
+            if r is None: last = seen[op & 63] if op else last
+            else: last = (r & 31) << 11 | (g & 63) << 5 | b & 31
+            seen[(last * 0x9E35 & 0xFFFF) >> 10] = last
+            canvas[places[n]] = last; n += 1
+        parts.append((step, x1, y1, w, h))
+    # What came at half the size: the pixels between are the middle of their neighbours, once every part is in its place.
+    middle = lambda a, b: (a & b) + (((a ^ b) & 0xF7DE) >> 1)
+    for step, x1, y1, w, h in parts:
+        if step == 1: continue
+        for y in range(y1, y1 + h, 2):
+            row = y * width
+            for x in range(x1 + 1, x1 + w, 2): canvas[row + x] = middle(canvas[row + x - 1], canvas[row + x + 1] if x + 1 < width else canvas[row + x - 1])
+        for y in range(y1 + 1, y1 + h, 2):
+            row, below = y * width, (y + 1) * width if (y + 1) * width < len(canvas) else (y - 1) * width
+            for x in range(x1, x1 + w): canvas[row + x] = middle(canvas[row - width + x], canvas[below + x])
+    return parts
+
+
 def png(path, w, h, px):
     rows = b"".join(b"\0" + b"".join(bytes(((p >> 11) * 255 // 31, (p >> 5 & 63) * 255 // 63, (p & 31) * 255 // 31)) for p in px[y * w:(y + 1) * w]) for y in range(h))
     part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
@@ -98,6 +143,28 @@ def main():
         assert d.ask(f"touch {w // 2} {h // 2} {w // 2} {h // 2} 80")[0]; time.sleep(0.2)
         assert "Tap to start" in before and "Tap to pause" in d.texts(), d.texts()
         assert any("timer: running" in l for l in d.log), d.log
+        # The live picture: pushed, whole, and the same as the screen once it rests
+        assert d.ask("live on")[0]
+        canvas, number, seen_steps = [0] * (w * h), 0, set()
+        def take(seconds):
+            nonlocal number
+            until, got = time.monotonic() + seconds, 0
+            while (left := until - time.monotonic()) > 0:
+                try: when, head, packed = d.pictures.get(timeout=left)
+                except queue.Empty: break
+                assert head["number"] == number and len(packed) == head["bytes"] and f"{zlib.crc32(packed):08x}" == head["crc"], head
+                seen_steps.update(p[0] for p in unpack_live(packed, canvas, w))
+                number += 1; got += 1
+            return got
+        assert d.ask("action Previous page")[0] and take(1.5) > 5, number      # a page that rests
+        assert canvas == d.screen()[1], "the live picture isn't what is on the screen"
+        assert seen_steps == {1, 2}, seen_steps
+        assert d.ask("live on")[0]; number = 0; canvas[:] = [0] * (w * h)     # from the start again, as after a damaged one
+        take(1); assert canvas == d.screen()[1]
+        assert d.ask("live off")[0]; time.sleep(0.1)
+        while not d.pictures.empty(): d.pictures.get()
+        assert d.ask("action Next page")[0]; time.sleep(0.5); assert d.pictures.empty()
+
         d.raw("@bg 900 touch 5 5 5 5 300\n@bg 901 touch 5 5 5 5 300\n"); time.sleep(0.6)
         said = [d.lines.get(timeout=1) for _ in range(2)]
         assert said == ["901 err the finger is down already", "900 ok"], said

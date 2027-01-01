@@ -65,11 +65,14 @@ static uint32_t seq, copy_from, asked_at, frame_px;   /* seq changes with the pi
 static bool whole;
 
 static void drop_sending(void);
+static void live_end(void);
+static void live_change(int x1, int y1, int x2, int y2);
 
 static void watch(bool on)
 {
     if (on == (copy != NULL)) return;
     drop_sending();
+    live_end();
     if (on) {
         copy = cfg.borrow_screen ? cfg.borrow_screen() : malloc((size_t)cfg.width * cfg.height * 2);
         if (!copy) return;
@@ -91,10 +94,11 @@ void boardglass_pixels(int x, int y, int w, int h, const uint16_t *px, int strid
     if (!copy) return;
     const int x1 = x < 0 ? 0 : x, y1 = y < 0 ? 0 : y;
     const int x2 = x + w > cfg.width ? cfg.width : x + w, y2 = y + h > cfg.height ? cfg.height : y + h;
-    if (x1 >= x2) return;
+    if (x1 >= x2 || y1 >= y2) return;
     for (int row = y1; row < y2; row++) memcpy(copy + row * cfg.width + x1, px + (row - y) * stride + x1 - x, (size_t)(x2 - x1) * 2);
+    live_change(x1, y1, x2, y2);
     seq++;
-    frame_px += (uint32_t)((x2 - x1) * (y2 > y1 ? y2 - y1 : 0));
+    frame_px += (uint32_t)((x2 - x1) * (y2 - y1));
 }
 
 static uint32_t crc32(uint32_t crc, const uint8_t *p, size_t n)
@@ -112,20 +116,27 @@ static uint32_t crc32(uint32_t crc, const uint8_t *p, size_t n)
 
 static struct { uint8_t part[CHUNK]; size_t n; uint32_t bytes, crc; const char *id; } pack;
 
-static void pack_send(void)
+static size_t base64(char *to, const uint8_t *p, size_t n)
 {
     static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char *at = to;
+    for (size_t i = 0; i < n; i += 3) {
+        const uint32_t v = (uint32_t)p[i] << 16 | (i + 1 < n ? (uint32_t)p[i + 1] << 8 : 0) | (i + 2 < n ? p[i + 2] : 0);
+        *at++ = digits[v >> 18];
+        *at++ = digits[v >> 12 & 63];
+        *at++ = i + 1 < n ? digits[v >> 6 & 63] : '=';
+        *at++ = i + 2 < n ? digits[v & 63] : '=';
+    }
+    return (size_t)(at - to);
+}
+
+static void pack_send(void)
+{
     if (!pack.n) return;
     pack.crc = crc32(pack.crc, pack.part, pack.n);
     pack.bytes += pack.n;
     begin(pack.id, ": ");
-    for (size_t i = 0; i < pack.n; i += 3) {
-        const uint32_t v = (uint32_t)pack.part[i] << 16 | (i + 1 < pack.n ? (uint32_t)pack.part[i + 1] << 8 : 0) | (i + 2 < pack.n ? pack.part[i + 2] : 0);
-        out[out_n++] = digits[v >> 18];
-        out[out_n++] = digits[v >> 12 & 63];
-        out[out_n++] = i + 1 < pack.n ? digits[v >> 6 & 63] : '=';
-        out[out_n++] = i + 2 < pack.n ? digits[v & 63] : '=';
-    }
+    out_n += base64(out + out_n, pack.part, pack.n);
     send();
     pack.n = 0;
 }
@@ -195,6 +206,146 @@ static void screen(const char *id, const char *args, bool all_now)
     send_screen(all_now);
 }
 
+/* ---------- the live picture ---------- */
+
+/* What changed, pushed as soon as a frame is done and the line has room. All of it is packed in one go, so nothing is torn. When a lot
+ * moves it goes out at half the size, which nobody sees in motion, and is made sharp when it rests. */
+#define TILE 16
+#define CHANGED 2
+#define SOFT 1                 /* sent at half the size */
+#define MOVING_US 7000         /* at most, to pack one picture; what is left goes first in the next */
+#define RESTING_US 3000
+#define RESTS_US 120000
+
+static struct {
+    uint8_t *tiles, *room;
+    size_t size, n, sent;
+    int across, down, row;
+    uint32_t number, crc, changed;
+    bool some, busy;           /* something isn't on the other side as it should be; a picture is on its way */
+    char line[CHUNK / 3 * 4 + 16];
+    size_t line_n;
+} live;
+
+static void live_end(void) { free(live.tiles); memset(&live, 0, sizeof(live)); }
+
+static bool live_start(void)
+{
+    live_end();
+    live.across = (cfg.width + TILE - 1) / TILE;
+    live.down = (cfg.height + TILE - 1) / TILE;
+    const size_t tiles = (size_t)live.across * (size_t)live.down;
+    live.size = (size_t)cfg.width * cfg.height / 4;
+    if (live.size > 65536) live.size = 65536;
+    if (live.size < 4096) live.size = 4096;
+    while (!(live.tiles = malloc(tiles + live.size)) && live.size > 4096) live.size /= 2;
+    if (!live.tiles) return false;
+    live.room = live.tiles + tiles;
+    memset(live.tiles, CHANGED, tiles);
+    live.some = true;
+    return true;
+}
+
+static void live_change(int x1, int y1, int x2, int y2)
+{
+    if (!live.tiles) return;
+    for (int y = y1 / TILE; y <= (y2 - 1) / TILE; y++) memset(live.tiles + y * live.across + x1 / TILE, CHANGED, (size_t)((x2 - 1) / TILE - x1 / TILE + 1));
+    live.some = true;
+    live.changed = cfg.micros();
+}
+
+/* One part of the picture, every pixel or every second one of every second row. See docs/PROTOCOL.md for the bytes. */
+static uint8_t *live_area(uint8_t *to, int x1, int y1, int w, int h, int step)
+{
+    const uint16_t head[4] = { (uint16_t)x1, (uint16_t)y1, (uint16_t)w, (uint16_t)h };
+    *to++ = (uint8_t)step;
+    for (int i = 0; i < 4; i++) { *to++ = (uint8_t)head[i]; *to++ = (uint8_t)(head[i] >> 8); }
+    uint16_t seen[64] = { 0 };
+    uint32_t last = 0, run = 0;
+    for (int y = y1; y < y1 + h; y += step) {
+        const uint16_t *from = copy + (size_t)y * cfg.width + x1, *const end = from + w;
+        for (; from < end; from += step) {
+            uint32_t p = *from;
+            if (cfg.swapped) p = (p << 8 | p >> 8) & 0xFFFF;
+            if (p == last) { if (++run == 64) { *to++ = 63; run = 0; } continue; }
+            if (run) { *to++ = (uint8_t)(run - 1); run = 0; }
+            const uint32_t place = (p * 0x9E35u & 0xFFFF) >> 10;
+            if (place < 62 && seen[place] == p) *to++ = (uint8_t)(0xC0 | place);
+            else {
+                seen[place] = (uint16_t)p;
+                /* each colour's step from the pixel before, going round at the ends */
+                const int r = (int)(((p >> 11) - (last >> 11) + 16) & 31) - 16, g = (int)(((p >> 5) - (last >> 5) + 32) & 63) - 32, b = (int)((p - last + 16) & 31) - 16;
+                const int half = g >> 1, rh = r - half, bh = b - half;
+                if (r >= -2 && r < 2 && g >= -2 && g < 2 && b >= -2 && b < 2) *to++ = (uint8_t)(0x40 | (r + 2) << 4 | (g + 2) << 2 | (b + 2));
+                else if (rh >= -8 && rh < 8 && bh >= -8 && bh < 8) { *to++ = (uint8_t)(0x80 | (g + 32)); *to++ = (uint8_t)((rh + 8) << 4 | (bh + 8)); }
+                else { *to++ = 0xFE; *to++ = (uint8_t)p; *to++ = (uint8_t)(p >> 8); }
+            }
+            last = p;
+        }
+    }
+    if (run) *to++ = (uint8_t)(run - 1);
+    return to;
+}
+
+/* Packs the tiles in one state; false when time or room ran out first. */
+static bool live_tiles(uint8_t state, int step, uint32_t from, uint32_t most)
+{
+    const size_t worst = (size_t)(TILE / step) * (TILE / step) * 3;
+    for (int k = 0; k < live.down; k++) {
+        const int y = live.row;
+        uint8_t *const row = live.tiles + y * live.across;
+        for (int x = 0; x < live.across;) {
+            if (row[x] != state) { x++; continue; }
+            if (live.size - live.n < worst + 9 || cfg.micros() - from > most) return false;
+            int end = x + 1;
+            while (end < live.across && row[end] == state && live.n + 9 + worst * (size_t)(end + 1 - x) <= live.size) end++;
+            const int x1 = x * TILE, x2 = end * TILE < cfg.width ? end * TILE : cfg.width, y1 = y * TILE, y2 = y1 + TILE < cfg.height ? y1 + TILE : cfg.height;
+            live.n = (size_t)(live_area(live.room + live.n, x1, y1, x2 - x1, y2 - y1, step) - live.room);
+            memset(row + x, step == 1 ? 0 : SOFT, (size_t)(end - x));
+            x = end;
+        }
+        live.row = y + 1 == live.down ? 0 : y + 1;
+    }
+    return true;
+}
+
+static void live_pack(bool resting)
+{
+    if (!live.some || live.busy || !whole) return;
+    const size_t tiles = (size_t)live.across * (size_t)live.down;
+    const uint32_t from = cfg.micros(), most = resting ? RESTING_US : MOVING_US;
+    size_t changed = 0;
+    for (size_t i = 0; i < tiles; i++) changed += live.tiles[i] == CHANGED;
+    const int step = resting || changed * 8 <= tiles ? 1 : 2;
+    live.n = live.sent = live.crc = 0;
+    if (live_tiles(CHANGED, step, from, most) && (step == 2 || live_tiles(SOFT, 1, from, RESTING_US)) && step == 1) live.some = false;
+    live.busy = live.n > 0;
+}
+
+static void live_send(uint32_t from)
+{
+    while (live.busy) {
+        if (!live.line_n) {
+            if (live.sent < live.n) {
+                const size_t n = live.n - live.sent < CHUNK ? live.n - live.sent : CHUNK;
+                live.crc = crc32(live.crc, live.room + live.sent, n);
+                memcpy(live.line, MARK "! : ", 8);
+                live.line_n = 8 + base64(live.line + 8, live.room + live.sent, n);
+                live.line[live.line_n++] = '\n';
+                live.sent += n;
+            } else {
+                live.line_n = (size_t)snprintf(live.line, sizeof(live.line), MARK "! picture {\"number\":%lu,\"bytes\":%lu,\"crc\":\"%08lx\"}\n",
+                                               (unsigned long)live.number, (unsigned long)live.n, (unsigned long)live.crc);
+            }
+        }
+        if (!cfg.offer) cfg.write(live.line, live.line_n);
+        else if (!cfg.offer(live.line, live.line_n)) return;   /* the line is full: go on at the next poll */
+        if (live.sent == live.n && live.line[6] == 'p') { live.busy = false; live.number++; }
+        live.line_n = 0;
+        if (cfg.micros() - from > SLICE_US) return;
+    }
+}
+
 /* ---------- speed ---------- */
 
 static struct { uint16_t gap, work; } frames[FRAMES];   /* in units of 10 microseconds */
@@ -220,6 +371,7 @@ void boardglass_frame_end(bool drawn)
     last_frame = began;
     ended = polled = now;
     moving = true;
+    live_pack(false);
 }
 
 static void report(uint32_t now)
@@ -317,6 +469,12 @@ static void run(char *line)
     else if (!strcmp(what, "screen")) screen(id, args, false);
     else if (!strcmp(what, "still")) screen(id, args, true);
     else if (!strcmp(what, "touch")) touch(id, args);
+    else if (!strcmp(what, "live")) {
+        if (strcmp(args, "on")) { live_end(); ok(id); }
+        else if (!copy) err(id, "not watching");
+        else if (!live_start()) err(id, "no memory for a live picture");
+        else ok(id);
+    }
     else if (!strcmp(what, "watch")) {
         watch(!strcmp(args, "on"));
         if (!strcmp(args, "on") && !copy) err(id, "no memory for a copy of the screen");
@@ -367,6 +525,8 @@ void boardglass_poll(void)
     }
     const uint32_t now = cfg.micros();   /* after the commands, which note when they came */
     if (sending.on) send_screen(false);
+    if (now - live.changed > RESTS_US) live_pack(true);
+    live_send(now);
     if (copy && !whole && now - asked_at > 200000) { asked_at = now; if (cfg.redraw) cfg.redraw(); }   /* the app may have been too busy to hear it */
     finger_done(now);
     if (now - polled > STALL_US) ended = now;   /* count the rest from here */

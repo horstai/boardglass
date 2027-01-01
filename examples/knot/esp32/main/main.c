@@ -206,9 +206,9 @@ static void IRAM_ATTR help(void *arg)
                 int x, y;
                 bool down;
                 boardglass_frame_end(true);
-                boardglass_poll();
                 atomic_store(&pointed, boardglass_touch(&x, &y, &down) ? (down ? 1u << 31 : 0) | 1u << 30 | (unsigned)x << 16 | (unsigned)y : 0);
             }
+            boardglass_poll();   /* after every band, so that the cable always has something to carry */
             show_us += bg.micros() - from;
         } else if (atomic_load(&alone) || !draw_one(1)) esp_rom_delay_us(5);
     }

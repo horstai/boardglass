@@ -3,8 +3,8 @@
  * With LVGL 9, one call is enough (boardglass_lvgl.h). Without it, fill in a boardglass_config_t and call
  * boardglass_pixels, boardglass_frame_begin/_end, boardglass_touch and boardglass_poll yourself.
  *
- * Everything runs on the thread that draws, and nothing here allocates except the copy of the screen, which exists only while
- * somebody is looking. Build with BOARDGLASS_ENABLED=0 for a release: every call becomes nothing. */
+ * Everything runs on the thread that draws, and nothing here allocates except the copy of the screen and the packed picture on
+ * its way out (a byte for every four pixels, 64 KB at most), which exist only while somebody is looking. Build with BOARDGLASS_ENABLED=0 for a release: every call becomes nothing. */
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -36,6 +36,7 @@ typedef struct {
     uint32_t (*micros)(void);
     int (*read)(void *to, size_t most);              /* what has come in, at once, 0 when nothing */
     void (*write)(const void *from, size_t n);       /* may wait a little, must not wait forever */
+    bool (*offer)(const void *from, size_t n);       /* optional: all of it at once without waiting, or false; for the live picture */
     uint32_t (*heap_free)(void);                     /* optional */
     uint32_t (*heap_least)(void);                    /* optional: the least there ever was */
 
@@ -52,7 +53,7 @@ typedef struct {
 #if BOARDGLASS_ENABLED
 
 void boardglass_start(const boardglass_config_t *config);   /* copied; the strings and actions must stay */
-void boardglass_poll(void);                                  /* often, on the thread that draws, between frames */
+void boardglass_poll(void);                                  /* often, on the thread that draws; between parts of a frame is fine too */
 
 /* RGB565 pixels on their way to the screen; `stride` is in pixels from one row to the next. */
 void boardglass_pixels(int x, int y, int w, int h, const uint16_t *px, int stride);
