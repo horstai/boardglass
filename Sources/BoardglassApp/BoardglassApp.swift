@@ -42,6 +42,14 @@ final class Delegate: NSObject, NSApplicationDelegate {
         // For screenshots: BOARDGLASS_APPEARANCE=light or dark, whatever the Mac is set to.
         if let wanted = ProcessInfo.processInfo.environment["BOARDGLASS_APPEARANCE"] { NSApp.appearance = NSAppearance(named: wanted == "light" ? .aqua : .darkAqua) }
         MainActor.assumeIsolated { Model.shared.start() }
+        // For stills and footage: BOARDGLASS_SCREEN=retina puts the window on a screen with two pixels to the point, if there is one.
+        if ProcessInfo.processInfo.environment["BOARDGLASS_SCREEN"] == "retina" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                guard let screen = NSScreen.screens.first(where: { $0.backingScaleFactor >= 2 }), let window = NSApp.windows.first(where: \.isVisible) else { return }
+                let room = screen.visibleFrame, size = NSSize(width: min(1240, room.width), height: min(800, room.height))
+                window.setFrame(NSRect(x: room.midX - size.width / 2, y: room.midY - size.height / 2, width: size.width, height: size.height), display: true)
+            }
+        }
     }
     func applicationWillTerminate(_ notification: Notification) { MainActor.assumeIsolated { Model.shared.stop() } }
     // Agents go on working with the window closed.
@@ -99,6 +107,7 @@ final class Model {
     /// The first device that comes is shown by itself.
     func settle() {
         if selected == nil { selection = hub.devices.first { $0.state == .live }?.id ?? hub.devices.first?.id }
+        show()     // the selected one may only just have come
     }
 
     func startDemo(size: String, round: Bool, name: String? = nil) {
