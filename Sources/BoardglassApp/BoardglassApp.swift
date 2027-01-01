@@ -83,7 +83,8 @@ final class Model {
         if env["BOARDGLASS_PORTS"] != "off" { hub.start() }     // off: simulators only, for screenshots
         let server = HubServer(desk: desk)
         do { try server.start(); self.server = server } catch { agentsTrouble = error.localizedDescription }
-        for name in env["BOARDGLASS_SIMULATORS"]?.split(separator: ",") ?? [] { startDemo(size: String(name), round: name == "466x466") }
+        let sizes = env["BOARDGLASS_SIMULATORS"]?.split(separator: ",") ?? [], names = sizes.count
+        for name in sizes { startDemo(size: String(name), round: name == "466x466", name: names == 1 ? "Demo" : nil) }
         sheet = env["BOARDGLASS_SHEET"].flatMap(Sheet.init(rawValue:))
         if let id = env["BOARDGLASS_SELECT"] { Task { try? await Task.sleep(for: .seconds(3)); selection = id } }
     }

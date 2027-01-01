@@ -176,8 +176,15 @@ public final class Device: Identifiable {
     private func greet(tries: Int) {
         greeting?.cancel()
         greeting = Task { [weak self] in
-            for n in 0..<tries {
+            // The last two come late, without "Connecting": a board that just restarted may still be booting.
+            for n in 0..<(tries + 2) {
                 guard let self, !Task.isCancelled, let talk = self.talk else { return }
+                if n >= tries {
+                    self.hello = nil
+                    self.image = nil
+                    self.state = .plain
+                    guard (try? await Task.sleep(for: .seconds(n == tries ? 4 : 10))) != nil, self.talk === talk else { return }
+                }
                 if let answer = try? await talk.ask("hello", wait: n == 0 ? 0.7 : 1.5),
                    let hello = try? JSONDecoder().decode(Hello.self, from: Data(answer.text.utf8)) {
                     guard !Task.isCancelled, self.talk === talk else { return }
@@ -195,10 +202,6 @@ public final class Device: Identifiable {
                     return
                 }
             }
-            guard let self, !Task.isCancelled, self.talk != nil else { return }
-            self.hello = nil
-            self.image = nil
-            self.state = .plain
         }
     }
 

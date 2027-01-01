@@ -299,7 +299,6 @@ public final class Desk {
         device.reconnect()
         for _ in 0..<200 {
             if device.state == .live { break }
-            if device.state == .plain { break }
             try await Task.sleep(for: .milliseconds(100))
         }
         try await Task.sleep(for: .seconds(1))

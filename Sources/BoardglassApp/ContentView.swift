@@ -26,10 +26,13 @@ struct ContentView: View {
         .onAppear { model.settle() }
         .onChange(of: model.hub.devices.map(\.id)) { model.settle() }
         .sheet(item: $model.sheet) { sheet in
-            switch sheet {
-            case .agent: AgentSheet()
-            case .simulator: SimulatorSheet()
+            Group {
+                switch sheet {
+                case .agent: AgentSheet()
+                case .simulator: SimulatorSheet()
+                }
             }
+            .tint(Look.accent)
         }
         .alert("That didn't work", isPresented: Binding(get: { model.trouble != nil }, set: { if !$0 { model.trouble = nil } })) {} message: { Text(model.trouble ?? "") }
     }
@@ -80,15 +83,18 @@ private struct Row: View {
     @Environment(Model.self) private var model
     let device: Device
 
+    /// Another device goes by the same name.
+    private var twin: Bool { model.hub.devices.contains { $0 !== device && $0.name == device.name } && device.port?.serial.isEmpty == false }
+
     var body: some View {
         HStack(spacing: 10) {
             Glyph(device: device).frame(width: 26, height: 26)
             VStack(alignment: .leading, spacing: 1) {
-                Text(device.name).lineLimit(1)
+                Text(twin ? "\(device.name)  \(device.port?.serial.replacingOccurrences(of: ":", with: "").suffix(4) ?? "")" : device.name).lineLimit(1)
                 Text(device.state.short ?? device.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 4)
-            Circle().fill(device.state.color).frame(width: 7, height: 7).accessibilityLabel(device.state.short ?? "Live")
+            Circle().fill(model.selection == device.id ? AnyShapeStyle(.white) : AnyShapeStyle(device.state.color)).frame(width: 7, height: 7).accessibilityLabel(device.state.short ?? "Live")
         }
         .padding(.vertical, 3)
         .opacity(device.state == .gone ? 0.55 : 1)

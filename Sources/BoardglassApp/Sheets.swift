@@ -46,7 +46,7 @@ struct AgentSheet: View {
             }
             if let trouble = model.agentsTrouble { Label(trouble, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
             HStack {
-                Text("Agents work on this Mac only, through a file that is yours alone.").font(.caption).foregroundStyle(.secondary)
+                Text("Only agents you run on this Mac can connect.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
