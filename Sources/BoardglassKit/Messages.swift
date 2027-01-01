@@ -70,6 +70,8 @@ enum Line: Equatable {
     case stats(Stats)
     case data(id: Int, String)
     case pixels(id: Int, Data)
+    case live(Data)                                    // part of a picture nobody asked for
+    case picture(number: Int, bytes: Int, crc: String)   // and its end
     case done(id: Int, String)
     case refused(id: Int, String)
     case junk
@@ -83,6 +85,9 @@ enum Line: Equatable {
         if parts[0] == "!" {
             if parts[1] == "ready" { self = .ready; return }
             if parts[1] == "stats", let stats = try? JSONDecoder().decode(Stats.self, from: Data(rest.utf8)) { self = .stats(stats); return }
+            if parts[1] == ":", let bytes = Data(base64Encoded: rest) { self = .live(bytes); return }
+            struct End: Decodable { var number: Int, bytes: Int, crc: String }
+            if parts[1] == "picture", let end = try? JSONDecoder().decode(End.self, from: Data(rest.utf8)) { self = .picture(number: end.number, bytes: end.bytes, crc: end.crc); return }
             self = .junk
             return
         }

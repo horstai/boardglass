@@ -52,6 +52,8 @@ public final class Device: Identifiable {
     public private(set) var announced = false
     public private(set) var chip: String?
     public private(set) var image: CGImage?
+    /// The same, small and seldom, for lists: they needn't follow sixty pictures a second.
+    public private(set) var glyph: CGImage?
     public private(set) var picture: Picture?
     public private(set) var logs: [LogLine] = []
     public private(set) var beats: [Beat] = []
@@ -76,6 +78,9 @@ public final class Device: Identifiable {
     @ObservationIgnored private var process: Process?
     @ObservationIgnored private var count = 0
     @ObservationIgnored private var seq: Int?
+    @ObservationIgnored private var glyphAt = Date.distantPast
+    @ObservationIgnored private var canvas: LiveScreen?   // while the device pushes its pictures
+    @ObservationIgnored private var lost = false          // a live picture was, so ask again
     @ObservationIgnored private var mirroring: Task<Void, Never>?
     @ObservationIgnored private var lastUse = Date.distantPast
     @ObservationIgnored private var still = 0              // > 0: no pictures now, somebody measures
@@ -185,6 +190,7 @@ public final class Device: Identifiable {
                 if n >= tries {
                     self.hello = nil
                     self.image = nil
+                    self.glyph = nil
                     self.state = .plain
                     guard (try? await Task.sleep(for: .seconds(n == tries ? 4 : 10))) != nil, self.talk === talk else { return }
                 }
@@ -239,7 +245,7 @@ public final class Device: Identifiable {
         guard port != nil else { return }
         if !present {
             if talk != nil { disconnect() }
-            if state != .gone { state = .gone; image = nil }
+            if state != .gone { state = .gone; image = nil; glyph = nil }
             return
         }
         switch state {
@@ -309,18 +315,47 @@ public final class Device: Identifiable {
         mirroring = Task { [weak self] in
             defer { if let self, self.talk === talk { self.mirroring = nil } }
             guard (try? await talk.ask("watch on")) != nil else { return }
-            var misses = 0
+            var misses = 0, pushing = false, asked = Date.distantPast, pinged = Date()
+            var pushes = true     // until it says it can't
+            defer { talk.pictures(to: nil) }
             while !Task.isCancelled {
                 guard let self, self.talk === talk else { return }
                 guard self.seen || Date().timeIntervalSince(self.lastUse) < 10 else {
                     _ = try? await talk.ask("watch off")
+                    pushing = false
                     if self.seen { _ = try? await talk.ask("watch on"); continue }
                     return
                 }
                 if self.still > 0 {
+                    if pushing { _ = try? await talk.ask("live off"); pushing = false }
                     _ = try? await talk.ask("ping")          // it stops reporting when nobody is there
                     try? await Task.sleep(for: .milliseconds(300))
                     continue
+                }
+                // A device that can push its pictures is only listened to; the others are asked again and again.
+                if pushes {
+                    if !pushing || (self.lost && Date().timeIntervalSince(asked) > 0.3) {
+                        self.listen(talk)
+                        self.lost = false
+                        asked = Date()
+                        do {
+                            _ = try await talk.ask("live on")
+                            pushing = true
+                        } catch Conversation.Failure.refused(let why) {
+                            if why.hasPrefix("unknown command") || why.hasPrefix("no memory") { pushes = false }
+                        } catch {
+                            misses += 1
+                            if misses == 3 { self.lookAgain(); return }
+                        }
+                    } else if Date().timeIntervalSince(pinged) > 2 {
+                        pinged = Date()
+                        if (try? await talk.ask("ping")) != nil { misses = 0 } else { misses += 1 }
+                        if misses == 3 { self.lookAgain(); return }
+                    }
+                    if pushes {
+                        try? await Task.sleep(for: .milliseconds(100))
+                        continue
+                    }
                 }
                 do {
                     try await self.fetch(talk, whole: false)
@@ -334,6 +369,24 @@ public final class Device: Identifiable {
                 try? await Task.sleep(for: .milliseconds(self.isSimulator ? 16 : 40))
             }
         }
+    }
+
+    /// Takes the live pictures of this conversation.
+    private func listen(_ talk: Conversation) {
+        guard let hello else { return }
+        let screen = LiveScreen(width: hello.width, height: hello.height, round: hello.round, show: { [weak self] image in
+            guard let self, self.talk === talk else { return }
+            self.show(image)
+        }, onBroken: { [weak self] in
+            Task { @MainActor in self?.lost = true }
+        })
+        canvas = screen
+        talk.pictures { screen.take($0) }
+    }
+
+    private func show(_ image: CGImage) {
+        self.image = image
+        if Date().timeIntervalSince(glyphAt) > 1 { glyph = image; glyphAt = Date() }
     }
 
     private func fetch(_ talk: Conversation, whole: Bool) async throws {
@@ -350,7 +403,7 @@ public final class Device: Identifiable {
                 return (picture, picture.image(round: round))
             }.value
             self.picture = picture
-            self.image = image
+            if let image { self.show(image) }
             self.seq = seq
         }
     }
@@ -406,7 +459,7 @@ public final class Device: Identifiable {
         _ = try await talk.ask("action \(action)")
     }
 
-    /// Frames while `during` runs, and a little after. No pictures are fetched meanwhile, because sending them takes the device's time.
+    /// Frames while `during` runs, and a little after. No pictures are sent meanwhile, because sending them takes the device's time.
     public func measure(seconds: Double, during: () async throws -> Void) async throws -> [Frame] {
         let talk = try live()
         guard !measuring else { throw DeviceError("\(name) is being measured already.") }
@@ -414,6 +467,7 @@ public final class Device: Identifiable {
         still += 1
         defer { measuring = false; still -= 1; heard = nil }
         try await pictureTurn.run { }                       // the last picture is through
+        _ = try? await talk.ask("live off")                 // and none are pushed; an older device refuses, which is as good
         _ = try await talk.ask("stats on")                  // starts a fresh count
         heard = []
         let from = Date()

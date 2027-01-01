@@ -71,7 +71,7 @@ private struct Stage: View {
         ZStack {
             Color.black
             if let image = device.image {
-                Image(decorative: image, scale: 1).resizable().interpolation(times * scale == 1 ? .none : .high)
+                Image(decorative: image, scale: 1).resizable().interpolation(times * scale == 1 ? .none : .high).antialiased(true)
             } else {
                 ProgressView().controlSize(.small).colorScheme(.dark)
             }

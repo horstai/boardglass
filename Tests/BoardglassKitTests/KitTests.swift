@@ -18,6 +18,40 @@ final class KitTests: XCTestCase {
         XCTAssertThrowsError(try Picture(packed: Data(), width: 100_000, height: 100_000))
     }
 
+    /// Pictures the demo pushed, some at half the size, and the checksum of what the reference decoder in tests/protocol_test.py makes of them.
+    func testLivePicturesFromTheDemo() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Live.txt")
+        var lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
+        let expected = String(lines.removeFirst())
+        var canvas = LiveCanvas(width: 120, height: 120)
+        for line in lines {
+            let part = line.split(separator: " ").map(String.init)
+            let picture = LivePicture(number: Int(part[0])!, packed: Data(base64Encoded: part[3])!, bytes: Int(part[1])!, crc: part[2])
+            XCTAssertTrue(picture.isWhole)
+            try canvas.apply(picture.packed)
+        }
+        let bytes = Data(canvas.pixels.flatMap { [UInt8($0 & 255), UInt8($0 >> 8)] })
+        XCTAssertEqual(String(format: "%08x", crc32(bytes)), expected)
+    }
+
+    func testDamagedLivePicturesAreRefused() {
+        XCTAssertFalse(LivePicture(number: 0, packed: Data([1, 2]), bytes: 3, crc: "0").isWhole)
+        XCTAssertFalse(LivePicture(number: 0, packed: Data([1, 2]), bytes: 2, crc: "0").isWhole)
+        func part(_ step: UInt8, _ x: UInt8, _ y: UInt8, _ w: UInt8, _ h: UInt8, _ rest: [UInt8]) -> Data { Data([step, x, 0, y, 0, w, 0, h, 0] + rest) }
+        var canvas = LiveCanvas(width: 4, height: 4)
+        XCTAssertNoThrow(try canvas.apply(part(1, 0, 0, 4, 4, [0xFE, 0, 0xF8, 14])))
+        XCTAssertEqual(canvas.pixels, [UInt16](repeating: 0xF800, count: 16))
+        for bad in [Data([1]), part(3, 0, 0, 1, 1, [0]), part(1, 3, 0, 2, 1, [1]), part(1, 0, 0, 0, 1, []), part(1, 0, 0, 2, 1, [2]), part(1, 0, 0, 2, 1, [0]), part(1, 0, 0, 1, 1, [0xFE, 1]), part(1, 0, 0, 1, 1, [0xFF])] {
+            XCTAssertThrowsError(try canvas.apply(bad), "\(Array(bad))")
+        }
+    }
+
+    func testPictureLines() {
+        XCTAssertEqual(Line("@bg ! : AQI="), .live(Data([1, 2])))
+        XCTAssertEqual(Line("@bg ! picture {\"number\":3,\"bytes\":2,\"crc\":\"0a\"}"), .picture(number: 3, bytes: 2, crc: "0a"))
+        XCTAssertEqual(Line("@bg ! picture {"), .junk)
+    }
+
     func testChecksum() { XCTAssertEqual(crc32(Data("123456789".utf8)), 0xCBF4_3926) }
 
     func testLines() {
@@ -98,6 +132,7 @@ final class DemoTests: XCTestCase {
         }
         _ = try await call("tap", ["text": "Tap to start"])
         _ = try await call("wait_for_text", ["text": "tap to pause", "seconds": 3])
+        try await Task.sleep(for: .milliseconds(700))         // the demo prints through a buffer it empties on its own beat
         let log = try await call("read_logs", ["contains": "timer"])
         XCTAssertTrue(log.contains("running"), log)
         let speed = try await call("measure_frame_rate", ["seconds": 2, "from_x": 380, "from_y": 233, "to_x": 80, "to_y": 233])
@@ -108,6 +143,18 @@ final class DemoTests: XCTestCase {
         XCTAssertEqual(hub.activity.filter(\.failed).count, 4)
         _ = try await call("stop_simulator", ["device": "demo"])
         XCTAssertTrue(hub.devices.isEmpty)
+    }
+
+    @MainActor func testADeviceWithoutLivePicturesIsStillMirrored() async throws {
+        let old = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("old_device.py").path
+        let hub = Hub(), desk = Desk(hub: hub, demo: nil)
+        defer { hub.stop() }
+        _ = try await desk.call("start_simulator", Arguments(["command": ["python3", old]]))
+        let device = try XCTUnwrap(hub.devices.first)
+        _ = try await desk.call("screenshot", Arguments([:]))
+        for _ in 0..<50 where device.image == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNotNil(device.image)
+        XCTAssertTrue(device.logs.contains { $0.text == "I (1) app: half of a line, and the rest" }, "\(device.logs.map(\.text))")
     }
 
     @MainActor func testASimulatorThatIsNoneSaysWhy() async {

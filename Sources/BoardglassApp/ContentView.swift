@@ -44,7 +44,7 @@ struct ContentView: View {
 
     @ToolbarContentBuilder private var tools: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            if model.selected?.picture != nil {
+            if model.selected?.image != nil {
                 @Bindable var model = model
                 Picker("Zoom", selection: $model.zoom) {
                     Image(systemName: "arrow.up.left.and.arrow.down.right").help("Fit in the window").tag(Model.Zoom.fit)
@@ -117,7 +117,7 @@ private struct Row: View {
 struct Glyph: View {
     let device: Device
     var body: some View {
-        if let image = device.image, let hello = device.hello {
+        if let image = device.glyph, let hello = device.hello {
             Image(decorative: image, scale: 1).resizable().interpolation(.high).scaledToFit()
                 .clipShape(hello.round ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: 4)))
                 .overlay { if hello.round { Circle().strokeBorder(.primary.opacity(0.15)) } else { RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.15)) } }

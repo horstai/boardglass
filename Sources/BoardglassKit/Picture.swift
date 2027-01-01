@@ -41,28 +41,41 @@ public struct Picture: Sendable, Equatable {
         pixels = out
     }
 
+    init(width: Int, height: Int, pixels: [UInt16]) {
+        self.width = width
+        self.height = height
+        self.pixels = pixels
+    }
+
+    /// Every RGB565 value as the four bytes of an opaque pixel, worked out once.
+    private static let colors: [UInt32] = (0..<65536).map { p in
+        let r = UInt32(((p >> 11) * 255 + 15) / 31), g = UInt32(((p >> 5 & 63) * 255 + 31) / 63), b = UInt32(((p & 31) * 255 + 15) / 31)
+        return r | g << 8 | b << 16 | 0xFF00_0000
+    }
+
     /// On a round screen the corners don't exist, so they are left clear.
     public func image(round: Bool = false) -> CGImage? {
-        var bytes = [UInt8](repeating: 0, count: pixels.count * 4)
-        let cx = Double(width - 1) / 2, cy = Double(height - 1) / 2, radius = Double(min(width, height)) / 2
-        for y in 0..<height {
-            for x in 0..<width {
-                let p = pixels[y * width + x], at = (y * width + x) * 4
-                var alpha = 1.0
-                if round {
-                    let dx = Double(x) - cx, dy = Double(y) - cy
-                    alpha = min(1, max(0, radius - (dx * dx + dy * dy).squareRoot() + 0.5))
+        var bytes = [UInt32](repeating: 0, count: pixels.count)
+        let mask = round ? RoundMask.of(width, height) : nil
+        Self.colors.withUnsafeBufferPointer { colors in
+            pixels.withUnsafeBufferPointer { from in
+                bytes.withUnsafeMutableBufferPointer { to in
+                    for i in 0..<from.count { to[i] = colors[Int(from[i])] }
+                    guard let mask else { return }
+                    for i in mask.clear { to[i] = 0 }
+                    for (i, alpha) in mask.edge {
+                        let c = to[i]
+                        let part = { (shift: UInt32) in UInt32(Double(c >> shift & 255) * alpha) << shift }
+                        to[i] = part(0) | part(8) | part(16) | UInt32(255 * alpha) << 24
+                    }
                 }
-                bytes[at] = UInt8(Double((Int(p >> 11) * 255 + 15) / 31) * alpha)
-                bytes[at + 1] = UInt8(Double((Int(p >> 5 & 63) * 255 + 31) / 63) * alpha)
-                bytes[at + 2] = UInt8(Double((Int(p & 31) * 255 + 15) / 31) * alpha)
-                bytes[at + 3] = UInt8(255 * alpha)
             }
         }
-        guard let provider = CGDataProvider(data: Data(bytes) as CFData), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let data = bytes.withUnsafeBytes { Data($0) }
+        guard let provider = CGDataProvider(data: data as CFData), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: provider, decode: nil,
-                       shouldInterpolate: false, intent: .defaultIntent)
+                       shouldInterpolate: true, intent: .defaultIntent)
     }
 
     public func png(round: Bool = false) -> Data? {
@@ -74,11 +87,41 @@ public struct Picture: Sendable, Equatable {
     }
 }
 
+private let crcTable: [UInt32] = (0..<256).map { n in
+    (0..<8).reduce(UInt32(n)) { c, _ in c & 1 != 0 ? c >> 1 ^ 0xEDB8_8320 : c >> 1 }
+}
+
 func crc32(_ data: Data) -> UInt32 {
-    var crc: UInt32 = ~0
-    for byte in data {
-        crc ^= UInt32(byte)
-        for _ in 0..<8 { crc = crc & 1 != 0 ? crc >> 1 ^ 0xEDB8_8320 : crc >> 1 }
+    crcTable.withUnsafeBufferPointer { table in
+        data.withUnsafeBytes { raw in
+            var crc: UInt32 = ~0
+            for byte in raw { crc = table[Int(UInt8(truncatingIfNeeded: crc) ^ byte)] ^ crc >> 8 }
+            return ~crc
+        }
     }
-    return ~crc
+}
+
+/// Which pixels of a round screen are outside it, and which are on its rim.
+private final class RoundMask: @unchecked Sendable {
+    var clear: [Int] = []
+    var edge: [(Int, Double)] = []
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var made: [Int: RoundMask] = [:]
+
+    static func of(_ width: Int, _ height: Int) -> RoundMask {
+        lock.lock(); defer { lock.unlock() }
+        if let mask = made[width << 16 | height] { return mask }
+        let mask = RoundMask()
+        let cx = Double(width - 1) / 2, cy = Double(height - 1) / 2, radius = Double(min(width, height)) / 2
+        for y in 0..<height {
+            for x in 0..<width {
+                let dx = Double(x) - cx, dy = Double(y) - cy
+                let alpha = min(1, max(0, radius - (dx * dx + dy * dy).squareRoot() + 0.5))
+                if alpha == 0 { mask.clear.append(y * width + x) } else if alpha < 1 { mask.edge.append((y * width + x, alpha)) }
+            }
+        }
+        made[width << 16 | height] = mask
+        return mask
+    }
 }

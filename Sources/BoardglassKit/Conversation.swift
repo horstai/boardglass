@@ -33,6 +33,9 @@ public final class Conversation: @unchecked Sendable {
     private var open: [Int: Open] = [:]
     private var last = 0
     private var over = false
+    private var onPicture: (@Sendable (LivePicture) -> Void)?
+    private var pushed = Data()        // of the live picture on its way
+    private var half = ""              // a log line that one of ours cut in two
     private var wire: Wire!
     private let onEvent: @Sendable (Event) -> Void
 
@@ -42,6 +45,9 @@ public final class Conversation: @unchecked Sendable {
     }
 
     public func start() { wire.start() }
+
+    /// Where live pictures go. Called on the wire's own queue.
+    public func pictures(to take: (@Sendable (LivePicture) -> Void)?) { lock.withLock { onPicture = take } }
     public func close() { wire.close() }
 
     public func ask(_ command: String, wait: Double = 4) async throws -> Answer {
@@ -65,9 +71,20 @@ public final class Conversation: @unchecked Sendable {
         }
     }
 
-    private func take(_ text: String) {
+    private func take(_ raw: String) {
+        var text = raw
+        // A log printed in pieces: what stands before our mark belongs to the line that goes on after it.
+        if let mark = raw.range(of: "@bg "), mark.lowerBound != raw.startIndex {
+            if half.utf8.count < 4096 { half += raw[..<mark.lowerBound] }
+            text = String(raw[mark.lowerBound...])
+        }
         switch Line(text) {
-        case .log(let line): onEvent(.log(line))
+        case .log(let line): onEvent(.log(half + line)); half = ""
+        case .live(let bytes): if pushed.count < 4_000_000 { pushed.append(bytes) }
+        case .picture(let number, let bytes, let crc):
+            let picture = LivePicture(number: number, packed: pushed, bytes: bytes, crc: crc)
+            pushed = Data()
+            lock.withLock { onPicture }?(picture)
         case .ready: onEvent(.ready)
         case .stats(let stats): onEvent(.stats(stats))
         case .data(let id, let json): lock.withLock { open[id]?.answer.data.append(json) }

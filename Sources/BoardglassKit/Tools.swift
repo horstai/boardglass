@@ -279,7 +279,8 @@ public final class Desk {
         }
         let work = frames.map(\.work).sorted()
         return Self.json(["fps_while_moving": (s.fps * 10).rounded() / 10, "frames": s.frames, "usual_frame_ms": s.typicalMs, "slowest_frame_ms": s.slowestMs,
-                          "frames_over_25_ms": s.late, "usual_drawing_ms": work[work.count / 2], "slowest_drawing_ms": work[work.count - 1]])
+                          "frames_over_25_ms": s.late, "usual_drawing_ms": work[work.count / 2], "slowest_drawing_ms": work[work.count - 1],
+                          "mirrored_picture": "paused while measuring"])
     }
 
     private func simulator(_ a: Arguments) throws -> Simulator {

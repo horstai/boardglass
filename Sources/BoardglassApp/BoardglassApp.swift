@@ -22,8 +22,8 @@ struct BoardglassApp: App {
                 Button("Connect Your Agent…") { model.sheet = .agent }.keyboardShortcut("k")
             }
             CommandMenu("Device") {
-                Button("Copy Screenshot") { model.copyScreenshot() }.keyboardShortcut("c", modifiers: [.command, .shift]).disabled(model.selected?.picture == nil)
-                Button("Save Screenshot…") { model.saveScreenshot() }.keyboardShortcut("s").disabled(model.selected?.picture == nil)
+                Button("Copy Screenshot") { model.copyScreenshot() }.keyboardShortcut("c", modifiers: [.command, .shift]).disabled(model.selected?.image == nil)
+                Button("Save Screenshot…") { model.saveScreenshot() }.keyboardShortcut("s").disabled(model.selected?.image == nil)
                 Divider()
                 Button("Actual Size") { model.zoom = .actual }.keyboardShortcut("1")
                 Button("Fit in Window") { model.zoom = .fit }.keyboardShortcut("0")
@@ -119,20 +119,32 @@ final class Model {
     }
 
     func copyScreenshot() {
-        guard let device = selected, let png = device.picture?.png(round: device.hello?.round ?? false) else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setData(png, forType: .png)
-        withAnimation { copied = true }
-        Task { try? await Task.sleep(for: .seconds(1.4)); withAnimation { copied = false } }
+        shoot { _, png in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setData(png, forType: .png)
+            withAnimation { self.copied = true }
+            Task { try? await Task.sleep(for: .seconds(1.4)); withAnimation { self.copied = false } }
+        }
     }
 
     func saveScreenshot() {
-        guard let device = selected, let png = device.picture?.png(round: device.hello?.round ?? false) else { return }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "\(device.name).png"
-        panel.allowedContentTypes = [.png]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try png.write(to: url) } catch { trouble = error.localizedDescription }
+        shoot { device, png in
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = "\(device.name).png"
+            panel.allowedContentTypes = [.png]
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            do { try png.write(to: url) } catch { self.trouble = error.localizedDescription }
+        }
+    }
+
+    /// A screenshot is asked for whole: what is mirrored may be at half the size while it moves.
+    private func shoot(_ then: @escaping @MainActor (Device, Data) -> Void) {
+        guard let device = selected else { return }
+        Task {
+            do {
+                if let png = try await device.screenshot().png(round: device.hello?.round ?? false) { then(device, png) }
+            } catch { trouble = error.localizedDescription }
+        }
     }
 }
 
