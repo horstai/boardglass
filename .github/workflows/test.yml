@@ -1,0 +1,21 @@
+name: Test
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  device:
+    if: ${{ !github.event.repository.private }}   # free for public repositories only
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -B build/demo examples/demo && cmake --build build/demo -j4
+      - run: python3 tests/protocol_test.py build/demo/boardglass-demo
+  mac:
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -B build/demo examples/demo && cmake --build build/demo -j4
+      - run: BOARDGLASS_DEMO=$PWD/build/demo/boardglass-demo swift test
+      - run: FAST=1 scripts/build-app.sh

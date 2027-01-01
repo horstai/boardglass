@@ -1,0 +1,10 @@
+# Boardglass
+
+> A native macOS device hub for ESP32 boards and simulators. It mirrors the device's screen over USB, takes taps and swipes, charts frame rates, shows the serial log, and has an MCP server so that coding agents can build, flash and verify firmware by themselves.
+
+- [README](README.md): install, connect an agent, add the library to firmware
+- [AGENTS.md](AGENTS.md): layout, build, tests and rules for working on this repository
+- [Protocol](docs/PROTOCOL.md): the text protocol between device and Mac
+- [Library header](firmware/boardglass/include/boardglass.h): the C API
+- [LVGL header](firmware/boardglass/include/boardglass_lvgl.h): the one call for LVGL 9
+- [Demo](examples/demo): a complete simulator
