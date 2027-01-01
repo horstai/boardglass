@@ -49,7 +49,32 @@ static float moved_x, moved_y;
 static v3 add(v3 a, v3 b, float k) { return (v3){ a.x + b.x * k, a.y + b.y * k, a.z + b.z * k }; }
 static v3 cross(v3 a, v3 b) { return (v3){ a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; }
 static float dot(v3 a, v3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-static v3 unit(v3 a) { const float k = 1 / sqrtf(dot(a, a) + 1e-12f); return (v3){ a.x * k, a.y * k, a.z * k }; }
+/* Dividing and square roots are functions on this chip, called thousands of times a frame. These are good to six digits. */
+static inline float over(float x)            /* 1 / x */
+{
+    union { float f; uint32_t i; } n = { .f = x };
+    n.i = (n.i & 0x80000000u) | (0x7EF311C7u - (n.i & 0x7FFFFFFFu));
+    n.f *= 2 - x * n.f;
+    n.f *= 2 - x * n.f;
+    return n.f * (2 - x * n.f);
+}
+static inline float over_root(float x)       /* 1 / sqrt(x) */
+{
+    union { float f; uint32_t i; } n = { .f = x };
+    n.i = 0x5F3759DFu - (n.i >> 1);
+    n.f *= 1.5f - .5f * x * n.f * n.f;
+    n.f *= 1.5f - .5f * x * n.f * n.f;
+    return n.f * (1.5f - .5f * x * n.f * n.f);
+}
+static float waves[257];
+static inline float wave(float x)            /* sin(x), straight between 256 points */
+{
+    const float at = x * (256 / TAU);
+    const int i = (int)at - (at < 0);
+    const float a = waves[i & 255];
+    return a + (waves[(i & 255) + 1] - a) * (at - (float)i);
+}
+static v3 unit(v3 a) { const float k = over_root(dot(a, a) + 1e-12f); return (v3){ a.x * k, a.y * k, a.z * k }; }
 static float clamp(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
 static float smooth(float a, float b, float x) { x = clamp((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); }
 
@@ -92,6 +117,7 @@ void knot_start(int w, int h, bool round, bool swapped)
 {
     W = w; H = h; is_round = round; swap_bytes = swapped;
     n_bands = (h + KNOT_BAND - 1) / KNOT_BAND;
+    for (int i = 0; i <= 256; i++) waves[i] = sinf(TAU * i / 256);
     light_studio();
     static const struct { int p, q; float R, r; } knots[KNOTS] = { { 2, 3, 1.0f, .46f }, { 3, 4, 1.02f, .42f }, { 2, 5, 1.06f, .40f } };
     for (int k = 0; k < KNOTS; k++)
@@ -195,10 +221,10 @@ void IRAM_ATTR knot_frame(uint32_t now_us)
         const float keep = rc * step_c - rs * step_s;
         rs = rs * step_c + rc * step_s;
         rc = keep;
-        const float thick = .235f * (1 + .16f * sinf(TAU * 6 * i / RINGS - t * 3.4f));
+        const float thick = .235f * (1 + .16f * wave(i * (TAU * 6 / RINGS) - t * 3.4f));
         for (int k = 0; k < SIDES; k++, out++) {
             const v3 f = { a2.x * ring_cos[k] + b2.x * ring_sin[k], a2.y * ring_cos[k] + b2.y * ring_sin[k], a2.z * ring_cos[k] + b2.z * ring_sin[k] };
-            const float near = 1 / (4.6f - (c.z + f.z * thick));
+            const float near = over(4.6f - (c.z + f.z * thick));
             const float grow = near * size * 64;
             out->x = (int16_t)(mx * 64 + (c.x + f.x * thick) * grow);
             out->y = (int16_t)(my * 64 + (c.y + f.y * thick) * grow);
@@ -206,7 +232,7 @@ void IRAM_ATTR knot_frame(uint32_t now_us)
             out->u = (int16_t)((f.x * .5f + .5f) * ((GLOSS - 1) * 256));
             out->v = (int16_t)((f.y * .5f + .5f) * ((GLOSS - 1) * 256));
         }
-        hue_of[i] = (uint8_t)((int)(HUES * (2.0f * i / RINGS + t * .11f)) % HUES);
+        hue_of[i] = (uint8_t)((int)(i * (HUES * 2.0f / RINGS) + t * (HUES * .11f)) % HUES);
     }
 
     /* Which quads face the eye, and which bands they touch. */
@@ -251,8 +277,8 @@ void IRAM_ATTR knot_frame(uint32_t now_us)
     /* Sparks that circle it, in front of it and behind it. */
     for (int i = 0; i < SPARKS; i++) {
         const float s = i * 2.399963f, lane = 1.15f + .42f * ((i * 37) % SPARKS) / SPARKS, a = s + t * (.5f + .35f * ((i * 17) % 7) / 7);
-        const v3 p = LOOK(((v3){ lane * cosf(a), lane * sinf(a) * .94f, .62f * sinf(s * 3 + t * .8f) }));
-        const float near = 1 / (4.6f - p.z), glow = .35f + .65f * fabsf(sinf(s * 5 + t * 1.7f));
+        const v3 p = LOOK(((v3){ lane * wave(a + TAU / 4), lane * wave(a) * .94f, .62f * wave(s * 3 + t * .8f) }));
+        const float near = over(4.6f - p.z), glow = .35f + .65f * fabsf(wave(s * 5 + t * 1.7f));
         sparks[i].x = (int16_t)(mx + p.x * near * size);
         sparks[i].y = (int16_t)(my + p.y * near * size);
         sparks[i].near = (uint16_t)(near * 180000.0f);
@@ -297,7 +323,7 @@ static inline __attribute__((always_inline)) void triangle(const vertex *a, cons
     if (area > -48 && area < 48) return;   /* a hundredth of a pixel */
 
     /* near, u and v are planes over the screen: their steps to the right and down, near in 16.16, v and u in 7.9 in one number. */
-    const float k = 64.0f / area;
+    const float k = 64 * over((float)area);
 #define RIGHT(f, scale) (int32_t)((float)((b->f - a->f) * acy - (c->f - a->f) * aby) * (k * (scale)))
 #define DOWN(f, scale) (int32_t)((float)((c->f - a->f) * abx - (b->f - a->f) * acx) * (k * (scale)))
     const int32_t nr = RIGHT(near, 65536), nd = DOWN(near, 65536), ur = RIGHT(u, 2), ud = DOWN(u, 2), vr = RIGHT(v, 2), vd = DOWN(v, 2);
