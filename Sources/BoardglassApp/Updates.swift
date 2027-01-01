@@ -39,7 +39,11 @@ final class Updates: NSObject {
                 guard Self.flashing else { return false }
                 Task { @MainActor in
                     let patience = ContinuousClock.now + .seconds(600)      // a port somebody let go of and forgot
-                    while Self.flashing, ContinuousClock.now < patience { try? await Task.sleep(for: .seconds(1)) }
+                    var quiet = 0      // the board coming back isn't the end: the flash call still has its log lines to answer with
+                    while quiet < 20, ContinuousClock.now < patience {
+                        try? await Task.sleep(for: .seconds(1))
+                        quiet = Self.flashing ? 0 : quiet + 1
+                    }
                     install()
                 }
                 return true

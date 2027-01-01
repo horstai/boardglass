@@ -135,6 +135,7 @@ public final class Desk {
             var it: [String: Any] = ["id": d.id, "name": d.name, "kind": d.isSimulator ? "simulator" : "board"]
             it["state"] = switch d.state {
             case .live: "live"
+            case .plain where d.announced: "plain: log only, its firmware has the Boardglass library but does not answer (stuck?)"
             case .plain: "plain: log only, its firmware has no Boardglass library (see the setup tool)"
             case .connecting: "connecting"
             case .busy: "busy: another program has its port"

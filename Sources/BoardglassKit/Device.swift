@@ -48,6 +48,8 @@ public final class Device: Identifiable {
     public internal(set) var kind: Kind
     public private(set) var state = State.connecting
     public private(set) var hello: Hello?
+    /// The library has said it is there, whether or not it answers since.
+    public private(set) var announced = false
     public private(set) var chip: String?
     public private(set) var image: CGImage?
     public private(set) var picture: Picture?
@@ -113,6 +115,7 @@ public final class Device: Identifiable {
     public func connect() {
         guard talk == nil else { return }
         generation += 1
+        announced = false
         let mine = generation
         let box = Mailbox { [weak self] events in
             guard let self, self.generation == mine else { return }
@@ -254,6 +257,7 @@ public final class Device: Identifiable {
             if logs.count > 5000 { logs.removeFirst(1000) }
             if let chip = Self.chip(in: text) { self.chip = chip }
         case .ready:
+            announced = true
             greet(tries: 3)
         case .stats(let stats):
             let frames = stats.list
@@ -289,6 +293,7 @@ public final class Device: Identifiable {
     private func live() throws -> Conversation {
         switch state {
         case .live: if let talk { return talk }
+        case .plain where announced: throw DeviceError("\(name) has the Boardglass library but has stopped answering: the firmware is stuck, or never gets to boardglass_poll(). read_logs shows how far it got; flash a fix.")
         case .plain: throw DeviceError("\(name) is connected, but its firmware doesn't have the Boardglass library, so only its log can be read. Add the library (the setup tool says how) and flash it.")
         case .busy: throw DeviceError("Another program is using the port of \(name). Close it, for instance a serial monitor.")
         case .released(let why): throw DeviceError("\(name) was released: \(why). Reconnect it first.")
