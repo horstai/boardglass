@@ -5,16 +5,20 @@ struct ContentView: View {
     @Environment(Model.self) private var model
     @AppStorage("inspector") private var inspector = true
     @AppStorage("log") private var log = false
+    // For screenshots: BOARDGLASS_SIDEBAR=0 hides it, another number is its width.
+    private static let side = ProcessInfo.processInfo.environment["BOARDGLASS_SIDEBAR"].flatMap(Double.init)
+    @State private var columns = side == 0 ? NavigationSplitViewVisibility.detailOnly : side == nil ? .automatic : .all
 
     var body: some View {
         @Bindable var model = model
-        NavigationSplitView {
-            Sidebar().navigationSplitViewColumnWidth(min: 210, ideal: 240, max: 320)
+        NavigationSplitView(columnVisibility: $columns) {
+            Sidebar().navigationSplitViewColumnWidth(min: Self.side ?? 210, ideal: Self.side ?? 240, max: Self.side ?? 320)
         } detail: {
             Group {
                 if let device = model.selected { DeviceView(device: device, log: $log).id(device.id) } else { Welcome() }
             }
             .toolbar { tools }
+            .toolbarBackground(.hidden, for: .windowToolbar)
             .inspector(isPresented: $inspector) {
                 Group {
                     if let device = model.selected { Inspector(device: device) } else { ContentUnavailableView("No device", systemImage: "gauge.with.dots.needle.33percent") }
@@ -22,6 +26,7 @@ struct ContentView: View {
                 .inspectorColumnWidth(min: 270, ideal: 310, max: 420)
             }
         }
+        .toolbarBackground(.hidden, for: .windowToolbar)
         .tint(Look.accent)
         .onAppear { model.settle() }
         .onChange(of: model.hub.devices.map(\.id)) { model.settle() }

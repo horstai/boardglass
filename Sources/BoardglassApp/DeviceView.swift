@@ -22,6 +22,7 @@ struct DeviceView: View {
             if log || device.state == .plain { LogView(device: device).frame(minHeight: 120, idealHeight: 170, maxHeight: device.state == .plain ? .infinity : 420) }
         }
         }
+        .background { if device.state == .live || device.state == .plain { Backdrop() } }     // up under the title, in one piece
         .navigationTitle(device.name)
         .navigationSubtitle(subtitle)
     }
