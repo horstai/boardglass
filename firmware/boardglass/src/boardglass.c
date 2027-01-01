@@ -61,7 +61,7 @@ static void err(const char *id, const char *why) { begin(id, "err "); put(why, s
 /* ---------- the screen ---------- */
 
 static uint16_t *copy;
-static uint32_t seq, copy_from;   /* seq changes with the picture; the copy is whole once a frame has ended after copy_from */
+static uint32_t seq, copy_from, asked_at, frame_px;   /* seq changes with the picture; the copy is whole once a frame after copy_from drew all */
 static bool whole;
 
 static void drop_sending(void);
@@ -75,7 +75,7 @@ static void watch(bool on)
         if (!copy) return;
         memset(copy, 0, (size_t)cfg.width * cfg.height * 2);
         whole = false;
-        copy_from = cfg.micros();
+        copy_from = asked_at = cfg.micros();
         if (cfg.redraw) cfg.redraw();
     } else {
         if (cfg.return_screen) cfg.return_screen(copy);
@@ -94,6 +94,7 @@ void boardglass_pixels(int x, int y, int w, int h, const uint16_t *px, int strid
     if (x1 >= x2) return;
     for (int row = y1; row < y2; row++) memcpy(copy + row * cfg.width + x1, px + (row - y) * stride + x1 - x, (size_t)(x2 - x1) * 2);
     seq++;
+    frame_px += (uint32_t)((x2 - x1) * (y2 > y1 ? y2 - y1 : 0));
 }
 
 static uint32_t crc32(uint32_t crc, const uint8_t *p, size_t n)
@@ -200,13 +201,14 @@ static struct { uint16_t gap, work; } frames[FRAMES];   /* in units of 10 micros
 static uint32_t n_frames, lost, began, last_frame, ended, polled, reported;
 static bool reporting, moving;
 
-void boardglass_frame_begin(void) { if (started) began = cfg.micros(); }
+void boardglass_frame_begin(void) { if (started) { began = cfg.micros(); frame_px = 0; } }
 
 void boardglass_frame_end(bool drawn)
 {
     if (!started || !drawn) return;
     const uint32_t now = cfg.micros();
-    if (copy && !whole && (int32_t)(began - copy_from) >= 0) whole = true;
+    /* A round glass is 78% of its square. A part of the screen doesn't make a picture, unless nothing more ever comes. */
+    if (copy && !whole && (int32_t)(began - copy_from) >= 0 && (frame_px >= (uint32_t)cfg.width * cfg.height / 10 * 7 || now - copy_from > 2000000)) whole = true;
     if (reporting) {
         const uint32_t gap = moving ? (began - last_frame) : 0, work = (now - began) / 10;
         if (n_frames == FRAMES) lost++;
@@ -268,7 +270,8 @@ static void touch(const char *id, const char *args)
 static void finger_done(uint32_t now)
 {
     if (finger.at == UP) { finger.at = NONE; ok(finger.id); }
-    else if (finger.at != NONE && now - finger.asked > finger.ms * 1000 + 3000000) { finger.at = NONE; err(finger.id, "nothing on the device reads touch"); }
+    else if (finger.at == WAITS && now - finger.asked > 3000000) { finger.at = NONE; err(finger.id, "nothing on the device reads touch"); }
+    /* Once down it is never just forgotten: the next look at it lifts it, however late. */
 }
 
 /* ---------- commands ---------- */
@@ -361,6 +364,7 @@ void boardglass_poll(void)
     }
     const uint32_t now = cfg.micros();   /* after the commands, which note when they came */
     if (sending.on) send_screen(false);
+    if (copy && !whole && now - asked_at > 200000) { asked_at = now; if (cfg.redraw) cfg.redraw(); }   /* the app may have been too busy to hear it */
     finger_done(now);
     if (now - polled > STALL_US) ended = now;   /* count the rest from here */
     else if (now - ended > REST_US) moving = false;
