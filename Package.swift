@@ -15,6 +15,6 @@ let package = Package(
         .executableTarget(name: "BoardglassApp", dependencies: ["BoardglassKit", .product(name: "Sparkle", package: "Sparkle")]),
         // Built as boardglass-cli, because a Mac's disk can't hold "Boardglass" and "boardglass" side by side; installed as boardglass.
         .executableTarget(name: "BoardglassCLI", dependencies: ["BoardglassKit"]),
-        .testTarget(name: "BoardglassKitTests", dependencies: ["BoardglassKit"]),
+        .testTarget(name: "BoardglassKitTests", dependencies: ["BoardglassKit"], exclude: ["Live.txt"]),     // read from beside the test
     ]
 )
