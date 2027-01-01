@@ -1,0 +1,12 @@
+# An ESP-IDF component. In menuconfig or your CMakeLists, BOARDGLASS_ENABLED=0 takes all of it out of a release.
+set(srcs src/boardglass.c src/boardglass_esp_idf.c)
+set(needs esp_timer driver)
+idf_build_get_property(components BUILD_COMPONENTS)
+if(lvgl IN_LIST components)
+    list(APPEND srcs src/boardglass_lvgl.c)
+    list(APPEND needs lvgl)
+elseif(lvgl__lvgl IN_LIST components)
+    list(APPEND srcs src/boardglass_lvgl.c)
+    list(APPEND needs lvgl__lvgl)
+endif()
+idf_component_register(SRCS ${srcs} INCLUDE_DIRS include REQUIRES ${needs})

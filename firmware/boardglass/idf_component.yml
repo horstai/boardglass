@@ -1,0 +1,6 @@
+version: "0.1.0"
+description: See, touch and measure this device's screen from a Mac or a coding agent
+url: https://github.com/horstai/boardglass
+license: MIT
+dependencies:
+  idf: ">=5.1"
