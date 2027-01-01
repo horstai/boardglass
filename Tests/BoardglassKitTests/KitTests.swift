@@ -71,6 +71,21 @@ final class KitTests: XCTestCase {
         XCTAssertEqual(s.late, 1)
     }
 
+    func testAUSBResetNamesOneDeviceOnly() {
+        let port = BoardglassKit.Port(path: "/dev/cu.none", vendor: 0x303A, product: 0x1001, productName: "JTAG", serial: "AA:BB:CC:DD:EE:02")
+        let it = USB.Found(vendor: 0x303A, product: 0x1001, serial: "AA:BB:CC:DD:EE:02")
+        let others = [USB.Found(vendor: 0x303A, product: 0x1001, serial: "AA:BB:CC:DD:EE:01"), USB.Found(vendor: 0x2109, product: 0x0817, serial: "000000000"),
+                      USB.Found(vendor: 0x10C4, product: 0x1001, serial: "AA:BB:CC:DD:EE:02")]
+        XCTAssertEqual(USB.pick(others + [it], for: port), 3)
+        XCTAssertNil(USB.pick(others, for: port))
+        XCTAssertNil(USB.pick([it, it], for: port))
+        for serial in ["", "1234", "0000000000000000"] {
+            var nameless = port
+            nameless.serial = serial
+            XCTAssertNil(USB.pick([USB.Found(vendor: 0x303A, product: 0x1001, serial: serial)], for: nameless), serial)
+        }
+    }
+
     func testChipFromItsBootLog() {
         XCTAssertEqual(Device.chip(in: "ESP-ROM:esp32s3-20210327"), "ESP32-S3")
         XCTAssertEqual(Device.chip(in: "ESP-ROM:esp32c6-20220919"), "ESP32-C6")

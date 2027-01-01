@@ -298,18 +298,30 @@ public final class Desk {
 
     private func back(_ device: Device) async throws -> String {
         let before = device.logs.last?.id ?? 0
-        device.reconnect()
-        for _ in 0..<200 {
-            if device.state == .live { break }
-            try await Task.sleep(for: .milliseconds(100))
+        func connect() async throws {
+            device.reconnect()
+            for _ in 0..<200 {
+                if device.state == .live { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        try await connect()
+        // Not one line from it: its USB may be stuck rather than the board.
+        var unstuck = false
+        if device.state != .live, !device.logs.contains(where: { $0.id > before }), let port = device.port {
+            device.release("its USB is being reset")
+            unstuck = USB.reset(port)
+            if unstuck { try await Task.sleep(for: .seconds(3)) }
+            try await connect()
         }
         try await Task.sleep(for: .seconds(1))
         let lines = device.logs.filter { $0.id > before }.prefix(60).map(\.text).joined(separator: "\n")
-        let how = switch device.state {
+        var how = switch device.state {
         case .live: "\(device.id) is back and live, firmware \(device.hello?.version ?? "?")."
         case .plain: "\(device.id) is back, without the Boardglass library: only its log can be read."
         default: "\(device.id) didn't come back within 20 s."
         }
+        if unstuck { how += " Nothing came from it at first, so its USB connection was reset once, as unplugging it would (it kept its power)." }
         return lines.isEmpty ? how : how + "\nIts first log lines:\n" + lines
     }
 }
